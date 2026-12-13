@@ -7,6 +7,7 @@
     "build:wasm": "pnpm --filter web exec wasm-pack build ../../crates/engine-wasm --target web --out-dir ../../apps/web/src/wasm-pkg --release && rm -f apps/web/src/wasm-pkg/.gitignore",
     "test:engine": "cargo test -p cat_mouse_engine",
     "test:program": "anchor build && cargo test -p cat_mouse --test litesvm_suite",
+    "test:devnet": "node scripts/devnet-e2e.mjs",
     "test:coordinator": "cargo test -p cat_mouse_coordinator",
     "dev:coordinator": "cargo run -p cat_mouse_coordinator",
     "dev:web": "pnpm --filter web dev",
