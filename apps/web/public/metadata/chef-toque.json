@@ -1,0 +1,22 @@
+{
+  "name": "Kitchen Tabletop: Chef Toque",
+  "symbol": "CMOUTFIT",
+  "description": "Pleated baker's hat fresh from the pantry. Cosmetic Cat & Mouse starter outfit with zero gameplay advantage.",
+  "image": "https://cat-mouse-game.vercel.app/metadata/chef-toque.svg",
+  "external_url": "https://cat-mouse-game.vercel.app",
+  "attributes": [
+    { "trait_type": "Style ID", "value": "1" },
+    { "trait_type": "Outfit", "value": "Chef Toque" },
+    { "trait_type": "Tier", "value": "Starter" },
+    { "trait_type": "Competitive Advantage", "value": "None" }
+  ],
+  "properties": {
+    "category": "image",
+    "files": [
+      {
+        "uri": "https://cat-mouse-game.vercel.app/metadata/chef-toque.svg",
+        "type": "image/svg+xml"
+      }
+    ]
+  }
+}

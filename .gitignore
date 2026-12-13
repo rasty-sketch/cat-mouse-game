@@ -1,0 +1,16 @@
+target/
+**/target/
+node_modules/
+**/node_modules/
+apps/web/dist/
+*.tsbuildinfo
+.anchor/
+**/.anchor/
+test-ledger/
+**/test-ledger/
+.DS_Store
+.env
+.env.local
+.env.*.local
+.vercel
+

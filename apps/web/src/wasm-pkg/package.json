@@ -1,0 +1,15 @@
+{
+  "name": "cat_mouse_engine_wasm",
+  "type": "module",
+  "version": "0.1.0",
+  "files": [
+    "cat_mouse_engine_wasm_bg.wasm",
+    "cat_mouse_engine_wasm.js",
+    "cat_mouse_engine_wasm.d.ts"
+  ],
+  "main": "cat_mouse_engine_wasm.js",
+  "types": "cat_mouse_engine_wasm.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

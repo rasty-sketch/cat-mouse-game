@@ -1,0 +1,20 @@
+{
+  "name": "cat-mouse-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build:program": "anchor build",
+    "build:wasm": "pnpm --filter web exec wasm-pack build ../../crates/engine-wasm --target web --out-dir ../../apps/web/src/wasm-pkg --release && rm -f apps/web/src/wasm-pkg/.gitignore",
+    "test:engine": "cargo test -p cat_mouse_engine",
+    "test:program": "anchor build && cargo test -p cat_mouse --test litesvm_suite",
+    "test:coordinator": "cargo test -p cat_mouse_coordinator",
+    "dev:coordinator": "cargo run -p cat_mouse_coordinator",
+    "dev:web": "pnpm --filter web dev",
+    "build:web": "pnpm --filter web build",
+    "build:web:full": "pnpm run build:wasm && pnpm run build:web",
+    "typecheck": "pnpm --filter web typecheck",
+    "deploy:devnet": "cargo-build-sbf --manifest-path programs/cat_mouse/Cargo.toml --sbf-out-dir target/deploy-devnet --arch v3 && solana program deploy target/deploy-devnet/cat_mouse.so --program-id target/deploy/cat_mouse-keypair.json --url devnet",
+    "config:status:devnet": "node scripts/manage-config.mjs status --url devnet",
+    "config:init:devnet": "node scripts/manage-config.mjs init --url devnet"
+  }
+}

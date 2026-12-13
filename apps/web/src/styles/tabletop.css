@@ -1,0 +1,475 @@
+:root {
+  --oak-light: #dfae74;
+  --oak-mid: #b97d42;
+  --oak-dark: #7d4a1e;
+  --ink-espresso: #381f10;
+  --ink-muted: #69472d;
+  --parchment-top: #fbf3e1;
+  --parchment-bot: #ead9b7;
+  --button-red: #d34133;
+  --button-red-lip: #8c2017;
+  --button-red-hi: #ea6152;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: "Nunito", system-ui, sans-serif;
+  color: var(--ink-espresso);
+  user-select: none;
+}
+
+/* Warm Sunlit Oak Kitchen Table Surface */
+.tabletop-shell {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  background:
+    radial-gradient(ellipse at 68% 12%, rgba(255, 246, 214, 0.44) 0%, transparent 52%),
+    radial-gradient(ellipse at 50% 52%, #dfb078 0%, #bd8045 62%, #8e5624 100%);
+  display: flex;
+  flex-direction: column;
+}
+
+/* Dedicated Flexible Center Arena for the 2.5D Board */
+.board-arena {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 220px;
+  width: 100%;
+  overflow: hidden;
+}
+
+.stage-canvas-host {
+  position: absolute;
+  inset: 0;
+}
+
+/* --- Top Header Row (Riveted Parchment Plaques + Hand-Lettered Title) --- */
+.hud-top-bar {
+  position: relative;
+  z-index: 10;
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: minmax(190px, 1fr) auto minmax(190px, 1fr);
+  align-items: start;
+  gap: 0.65rem;
+  padding: 0.65rem 1rem 0.15rem;
+}
+
+.parchment-plaque {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.55rem 1.05rem;
+  background: linear-gradient(180deg, var(--parchment-top) 0%, var(--parchment-bot) 100%);
+  border: 3px solid var(--ink-espresso);
+  border-radius: 8px 10px 7px 9px;
+  box-shadow:
+    0 4px 0 rgba(56, 31, 16, 0.32),
+    0 8px 16px rgba(40, 20, 8, 0.2),
+    inset 0 2px 0 rgba(255, 255, 255, 0.7);
+  max-width: fit-content;
+}
+
+.parchment-plaque.align-right {
+  justify-self: end;
+  text-align: right;
+}
+
+.parchment-plaque::before,
+.parchment-plaque::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #a8a39b, #514b44);
+  border: 1.6px solid var(--ink-espresso);
+}
+
+.parchment-plaque::before {
+  left: 7px;
+}
+
+.parchment-plaque::after {
+  right: 7px;
+}
+
+.plaque-headline {
+  font-family: "Fredoka", sans-serif;
+  font-size: clamp(0.95rem, 1.5vw, 1.18rem);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--ink-espresso);
+  line-height: 1.15;
+}
+
+.plaque-sub {
+  font-size: clamp(0.72rem, 1.1vw, 0.8rem);
+  font-weight: 800;
+  color: var(--ink-muted);
+}
+
+.title-cluster {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.game-logo {
+  margin: 0;
+  font-family: "Fredoka", sans-serif;
+  font-size: clamp(1.45rem, 2.5vw, 2.25rem);
+  font-weight: 700;
+  color: #5b3116;
+  -webkit-text-stroke: 6px #fdf5e4;
+  paint-order: stroke fill;
+  filter: drop-shadow(0 4px 0 rgba(56, 31, 16, 0.3));
+  line-height: 1;
+}
+
+.top-pill-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.38rem;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.wood-chip-btn {
+  font-family: "Fredoka", sans-serif;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0.28rem 0.72rem;
+  border-radius: 999px;
+  border: 2.5px solid var(--ink-espresso);
+  background: linear-gradient(180deg, #faeecd 0%, #e4cda2 100%);
+  color: var(--ink-espresso);
+  box-shadow: 0 3px 0 var(--ink-espresso);
+  cursor: pointer;
+  transition: transform 90ms ease, box-shadow 90ms ease;
+}
+
+.wood-chip-btn:hover {
+  transform: translateY(-1px);
+}
+
+.wood-chip-btn:active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--ink-espresso);
+}
+
+.wood-chip-btn.accent-amber {
+  background: linear-gradient(180deg, #ffd884 0%, #e5a336 100%);
+}
+
+.wood-chip-btn.accent-sage {
+  background: linear-gradient(180deg, #cde2c9 0%, #99b894 100%);
+}
+
+.status-toast {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-4px);
+  z-index: 20;
+  padding: 0.24rem 0.85rem;
+  border-radius: 999px;
+  background: rgba(56, 31, 16, 0.90);
+  color: #fdf4e1;
+  font-size: 0.76rem;
+  font-weight: 700;
+  border: 2px solid #e7c996;
+  max-width: min(92vw, 580px);
+  text-align: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.status-toast.is-visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.status-toast.interactive-toast {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+  pointer-events: auto;
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+/* --- Bottom Tabletop Dock --- */
+.hud-bottom-dock {
+  position: relative;
+  z-index: 10;
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: end;
+  gap: 0.65rem;
+  padding: 0.15rem 1rem 0.75rem;
+}
+
+.ability-tray {
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+  flex-wrap: wrap;
+}
+
+.ability-tray.right-tray {
+  justify-self: end;
+}
+
+.ability-token {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  padding: 0.42rem 0.75rem;
+  border-radius: 11px;
+  border: 2.8px solid var(--ink-espresso);
+  background: linear-gradient(180deg, #fbf1dc 0%, #dfc699 100%);
+  color: var(--ink-espresso);
+  font-family: "Fredoka", sans-serif;
+  font-size: 0.84rem;
+  font-weight: 600;
+  box-shadow: 0 3px 0 var(--ink-espresso);
+  cursor: pointer;
+  transition: transform 90ms ease, box-shadow 90ms ease;
+}
+
+.ability-token:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.ability-token:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--ink-espresso);
+}
+
+.ability-token.selected {
+  background: linear-gradient(180deg, #ffe39d 0%, #ebb144 100%);
+  outline: 2.5px solid #fff8e6;
+}
+
+.ability-token:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.token-charge-pill {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  font-weight: 700;
+  min-width: 2.35rem;
+  text-align: center;
+  padding: 0.08rem 0.34rem;
+  border-radius: 5px;
+  background: var(--ink-espresso);
+  color: #fdf3df;
+}
+
+.lock-housing-tab {
+  padding: 0.42rem 0.65rem 0.52rem;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #c68642 0%, #8f5621 100%);
+  border: 3px solid var(--ink-espresso);
+  box-shadow:
+    0 5px 0 #532e10,
+    0 10px 20px rgba(30, 14, 4, 0.36);
+}
+
+.lock-move-btn {
+  min-width: 185px;
+  padding: 0.62rem 1.65rem;
+  border-radius: 11px;
+  border: 3px solid var(--ink-espresso);
+  background: linear-gradient(180deg, var(--button-red-hi) 0%, var(--button-red) 55%, #b92d20 100%);
+  color: #fffaf0;
+  font-family: "Fredoka", sans-serif;
+  font-size: 1.24rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-shadow: 0 2px 0 #6e1710;
+  box-shadow:
+    0 5px 0 var(--button-red-lip),
+    inset 0 2px 0 rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  transition: transform 80ms ease, box-shadow 80ms ease;
+}
+
+.lock-move-btn:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+
+.lock-move-btn:active:not(:disabled) {
+  transform: translateY(4px);
+  box-shadow: 0 1px 0 var(--button-red-lip);
+}
+
+.lock-move-btn:disabled {
+  background: linear-gradient(180deg, #a89988 0%, #857768 100%);
+  box-shadow: 0 3px 0 #54493e;
+  text-shadow: none;
+  cursor: not-allowed;
+}
+
+/* --- Recipe-Card / Kitchen Modal Backdrop & Card --- */
+.modal-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(34, 18, 8, 0.56);
+  backdrop-filter: blur(3px);
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+}
+
+.recipe-modal {
+  width: min(640px, 95vw);
+  max-height: 88vh;
+  overflow-y: auto;
+  background: linear-gradient(180deg, #fcf5e5 0%, #efe0c0 100%);
+  border: 4px solid var(--ink-espresso);
+  border-radius: 18px;
+  padding: 1.35rem 1.5rem;
+  box-shadow:
+    0 10px 0 #522e12,
+    0 24px 48px rgba(20, 9, 2, 0.48);
+}
+
+.recipe-modal h2 {
+  margin: 0 0 0.35rem;
+  font-family: "Fredoka", sans-serif;
+  font-size: 1.5rem;
+  color: var(--ink-espresso);
+}
+
+.recipe-sub {
+  margin: 0 0 1rem;
+  font-size: 0.9rem;
+  color: var(--ink-muted);
+  font-weight: 700;
+}
+
+.section-label {
+  display: block;
+  font-family: "Fredoka", sans-serif;
+  font-size: 0.94rem;
+  margin: 0.85rem 0 0.4rem;
+  color: var(--ink-espresso);
+}
+
+.choice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 0.6rem;
+}
+
+.choice-card {
+  text-align: left;
+  padding: 0.72rem 0.85rem;
+  border-radius: 12px;
+  border: 3px solid var(--ink-espresso);
+  background: #fffaf0;
+  cursor: pointer;
+  box-shadow: 0 3px 0 var(--ink-espresso);
+  color: var(--ink-espresso);
+}
+
+.choice-card.active {
+  background: #ffe6a8;
+}
+
+.choice-card strong {
+  display: block;
+  font-family: "Fredoka", sans-serif;
+  font-size: 0.98rem;
+  margin-bottom: 0.2rem;
+}
+
+.choice-card span {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+  font-weight: 700;
+}
+
+.field-input {
+  width: 100%;
+  padding: 0.58rem 0.8rem;
+  border-radius: 10px;
+  border: 2.5px solid var(--ink-espresso);
+  background: #fffdf8;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.84rem;
+  color: var(--ink-espresso);
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.65rem;
+  margin-top: 1.15rem;
+  flex-wrap: wrap;
+}
+
+.outfit-preview-img {
+  width: 64px;
+  height: 48px;
+  object-fit: contain;
+  display: block;
+  margin-bottom: 0.35rem;
+}
+
+/* Compact Tiled / Split Window Layout (like 600px Wayland split!) */
+@media (max-width: 860px) {
+  .hud-top-bar {
+    grid-template-columns: 1fr 1fr;
+    gap: 0.4rem;
+    padding: 0.45rem 0.65rem 0;
+  }
+  .title-cluster {
+    grid-column: 1 / -1;
+    order: -1;
+    gap: 0.2rem;
+  }
+  .parchment-plaque {
+    padding: 0.38rem 0.75rem;
+  }
+  .hud-bottom-dock {
+    grid-template-columns: 1fr auto;
+    gap: 0.45rem;
+    padding: 0.1rem 0.65rem 0.55rem;
+  }
+  .ability-tray {
+    grid-column: 1 / -1;
+    justify-content: center;
+  }
+  .lock-housing-tab {
+    justify-self: center;
+    grid-column: 1 / 2;
+  }
+  .ability-tray.right-tray {
+    grid-column: 2 / 3;
+    justify-self: end;
+  }
+}

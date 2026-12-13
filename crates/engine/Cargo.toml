@@ -1,0 +1,19 @@
+[package]
+name = "cat_mouse_engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Pure modular rules, dynamic board, abilities, and turn pipeline for Cat & Mouse"
+
+[features]
+default = ["serde"]
+serde = ["dep:serde"]
+anchor = ["dep:anchor-lang"]
+idl-build = ["anchor", "anchor-lang/idl-build"]
+
+[dependencies]
+borsh = { workspace = true }
+sha2 = { version = "0.10.9", default-features = false }
+thiserror = { workspace = true }
+serde = { workspace = true, optional = true }
+anchor-lang = { workspace = true, optional = true }

@@ -1,0 +1,14 @@
+packages:
+  - "apps/*"
+
+strictDepBuilds: false
+onlyBuiltDependencies:
+  - esbuild
+  - wasm-pack
+  - bufferutil
+  - utf-8-validate
+allowBuilds:
+  bufferutil: set this to true or false
+  esbuild: set this to true or false
+  utf-8-validate: set this to true or false
+  wasm-pack: set this to true or false

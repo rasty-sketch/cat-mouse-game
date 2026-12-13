@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="65%">
+      <stop offset="0%" stop-color="#FFF7E6"/>
+      <stop offset="100%" stop-color="#E8CFA3"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="48" fill="url(#bg)"/>
+  <rect x="20" y="20" width="472" height="472" rx="34" fill="none" stroke="#381F10" stroke-width="14"/>
+  <g transform="translate(76, 118) scale(2.25)">
+    <path d="M42 84 L38 56 C20 48, 28 20, 52 24 C62 8, 98 8, 108 24 C132 20, 140 48, 122 56 L118 84 Z"
+          fill="#FFFDF8" stroke="#381F10" stroke-width="6.5" stroke-linejoin="round"/>
+    <path d="M62 52 L60 78 M80 48 L80 78 M98 52 L100 78" stroke="#D9CEBC" stroke-width="4" stroke-linecap="round"/>
+    <rect x="40" y="76" width="80" height="16" rx="4" fill="#C9463D" stroke="#381F10" stroke-width="5.5"/>
+  </g>
+  <text x="256" y="432" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="800" font-size="36" fill="#381F10">CHEF TOQUE</text>
+</svg>

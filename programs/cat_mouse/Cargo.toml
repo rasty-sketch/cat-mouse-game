@@ -1,0 +1,38 @@
+[package]
+name = "cat_mouse"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Modular on-chain Cat & Mouse strategy game with session keys, wagers, and mpl-core outfits"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "cat_mouse"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "cat_mouse_engine/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+
+[dependencies]
+anchor-lang = { workspace = true }
+cat_mouse_engine = { workspace = true, default-features = false, features = ["anchor"] }
+
+[dev-dependencies]
+litesvm = "0.10.0"
+solana-account = "3.4.0"
+solana-clock = "3.0.0"
+solana-instruction = "3.4.0"
+solana-keypair = "3.0.1"
+solana-message = "3.0.1"
+solana-pubkey = "3.0.0"
+solana-signer = "3.0.0"
+solana-transaction = "3.0.2"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

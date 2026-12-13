@@ -1,0 +1,35 @@
+# Deploy from repository root:
+#   fly launch --config crates/coordinator/fly.toml --dockerfile crates/coordinator/Dockerfile --no-deploy
+#   fly secrets set COORDINATOR_KEYPAIR_JSON="$(cat ~/.config/solana/coordinator.json)" ALLOWED_ORIGINS="https://your-web-app.vercel.app"
+#   fly deploy --config crates/coordinator/fly.toml --dockerfile crates/coordinator/Dockerfile
+
+app = "cat-mouse-coordinator"
+primary_region = "fra"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  HOST = "0.0.0.0"
+  PORT = "8787"
+  RUST_LOG = "info"
+  CAT_MOUSE_PROGRAM_ID = "BA3S3ed2x2nDiq2XHYg3BPqnmF2oKL6imUHah8zFvu9v"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/health"
+
+[[vm]]
+  memory = "256mb"
+  cpu_kind = "shared"
+  cpus = 1

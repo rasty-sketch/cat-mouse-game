@@ -1,0 +1,22 @@
+{
+  "name": "Kitchen Tabletop: Cozy Nightcap",
+  "symbol": "CMOUTFIT",
+  "description": "Starry indigo knit cap with golden pom-pom. Cosmetic Cat & Mouse starter outfit with zero gameplay advantage.",
+  "image": "https://cat-mouse-game.vercel.app/metadata/cozy-nightcap.svg",
+  "external_url": "https://cat-mouse-game.vercel.app",
+  "attributes": [
+    { "trait_type": "Style ID", "value": "3" },
+    { "trait_type": "Outfit", "value": "Cozy Nightcap" },
+    { "trait_type": "Tier", "value": "Starter" },
+    { "trait_type": "Competitive Advantage", "value": "None" }
+  ],
+  "properties": {
+    "category": "image",
+    "files": [
+      {
+        "uri": "https://cat-mouse-game.vercel.app/metadata/cozy-nightcap.svg",
+        "type": "image/svg+xml"
+      }
+    ]
+  }
+}

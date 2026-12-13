@@ -1,0 +1,16 @@
+{
+  "name": "Cat & Mouse Tabletop Outfits",
+  "symbol": "CMOUTFIT",
+  "description": "Official cosmetic starter outfits for Cat & Mouse Kitchen Tabletop Strategy on Solana. Purely cosmetic — zero competitive advantage.",
+  "image": "https://cat-mouse-game.vercel.app/metadata/collection.svg",
+  "external_url": "https://cat-mouse-game.vercel.app",
+  "properties": {
+    "category": "image",
+    "files": [
+      {
+        "uri": "https://cat-mouse-game.vercel.app/metadata/collection.svg",
+        "type": "image/svg+xml"
+      }
+    ]
+  }
+}
