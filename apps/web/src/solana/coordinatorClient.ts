@@ -1,9 +1,13 @@
 import type { Ruleset, TurnPlan } from "../engine/types";
 
-export const COORDINATOR_HTTP_URL =
-  import.meta.env.VITE_COORDINATOR_HTTP_URL || "http://127.0.0.1:8787";
-export const COORDINATOR_WS_URL =
-  import.meta.env.VITE_COORDINATOR_WS_URL || "ws://127.0.0.1:8787/ws";
+const IS_LOCAL_HOST =
+  typeof window !== "undefined" &&
+  (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+
+export const COORDINATOR_HTTP_URL: string | null =
+  import.meta.env.VITE_COORDINATOR_HTTP_URL || (IS_LOCAL_HOST ? "http://127.0.0.1:8787" : null);
+export const COORDINATOR_WS_URL: string | null =
+  import.meta.env.VITE_COORDINATOR_WS_URL || (IS_LOCAL_HOST ? "ws://127.0.0.1:8787/ws" : null);
 
 export type CoordinatorServerEvent =
   | { type: "welcome"; fee_payer_pubkey: string }
@@ -93,6 +97,10 @@ export class CoordinatorSocketClient {
   public connected = false;
 
   public connect(): void {
+    if (!COORDINATOR_WS_URL) {
+      this.connected = false;
+      return;
+    }
     this.shouldReconnect = true;
     if (
       this.ws &&
@@ -194,6 +202,7 @@ export class CoordinatorSocketClient {
   }
 
   public async waitUntilReady(timeoutMs = 1500): Promise<boolean> {
+    if (!COORDINATOR_WS_URL) return false;
     if (this.isReady()) return true;
     this.connect();
     const start = Date.now();
@@ -212,6 +221,9 @@ export class CoordinatorSocketClient {
   }
 
   public async requestFeePayerCoSign(txBase64: string): Promise<string> {
+    if (!COORDINATOR_HTTP_URL) {
+      throw new Error("Coordinator server URL is not configured");
+    }
     const resp = await fetch(`${COORDINATOR_HTTP_URL}/api/cosign`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

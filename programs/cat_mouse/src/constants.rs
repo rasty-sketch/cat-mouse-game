@@ -27,7 +27,7 @@ pub const OUTFIT_COZY_NIGHTCAP: u8 = 3;
 /// Public metadata base URL (override at build time via `CAT_MOUSE_METADATA_BASE_URL`).
 pub const DEFAULT_METADATA_BASE_URL: &str = match option_env!("CAT_MOUSE_METADATA_BASE_URL") {
     Some(url) => url,
-    None => "https://cat-mouse-game.vercel.app/metadata",
+    None => "https://rasty-sketch.github.io/cat-mouse-game/metadata",
 };
 
 pub fn starter_outfit_metadata(style_id: u8) -> Option<(&'static str, String)> {

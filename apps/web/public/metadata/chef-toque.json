@@ -2,8 +2,8 @@
   "name": "Kitchen Tabletop: Chef Toque",
   "symbol": "CMOUTFIT",
   "description": "Pleated baker's hat fresh from the pantry. Cosmetic Cat & Mouse starter outfit with zero gameplay advantage.",
-  "image": "https://cat-mouse-game.vercel.app/metadata/chef-toque.svg",
-  "external_url": "https://cat-mouse-game.vercel.app",
+  "image": "https://rasty-sketch.github.io/cat-mouse-game/metadata/chef-toque.svg",
+  "external_url": "https://rasty-sketch.github.io/cat-mouse-game/",
   "attributes": [
     { "trait_type": "Style ID", "value": "1" },
     { "trait_type": "Outfit", "value": "Chef Toque" },
@@ -14,7 +14,7 @@
     "category": "image",
     "files": [
       {
-        "uri": "https://cat-mouse-game.vercel.app/metadata/chef-toque.svg",
+        "uri": "https://rasty-sketch.github.io/cat-mouse-game/metadata/chef-toque.svg",
         "type": "image/svg+xml"
       }
     ]

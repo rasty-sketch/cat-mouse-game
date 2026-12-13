@@ -6,6 +6,7 @@ A modular, simultaneous-move tactical game built with a **shared pure-Rust game 
 
 | Resource | Devnet Address / Signature |
 | --- | --- |
+| **Live Web App (GitHub Pages)** | https://rasty-sketch.github.io/cat-mouse-game/ |
 | **Program ID (`cat_mouse`)** | `BA3S3ed2x2nDiq2XHYg3BPqnmF2oKL6imUHah8zFvu9v` |
 | **GlobalConfig PDA** | `GfvnTkfHNcHQmgGuv2JcwM6RHheyp8iNjiL4YPFr7cpC` |
 | **Metaplex Core Outfit Collection** | `4MjyyyT4Q738Tm6mcyqWC6SoxQMJbmKE9xrd8MkzHKYc` |
