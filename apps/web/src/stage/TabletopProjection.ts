@@ -31,10 +31,12 @@ export class TabletopProjection {
     this.rows = Math.max(1, rows);
     this.centerX = arenaWidth * 0.5;
 
-    // Explicit margins so top row hats AND bottom 3D oak lip + shadow NEVER clip!
-    const topMargin = 54;
-    const bottomMargin = 52;
-    const sideMargin = 92;
+    // Explicit margins so top row hats AND bottom 3D oak lip + shadow NEVER clip,
+    // while giving narrow mobile phones a larger, easier-to-tap board!
+    const isNarrow = arenaWidth < 600;
+    const topMargin = isNarrow ? 50 : 54;
+    const bottomMargin = isNarrow ? 26 : 52;
+    const sideMargin = isNarrow ? Math.max(24, Math.round(arenaWidth * 0.08)) : 92;
 
     const availW = Math.max(200, arenaWidth - sideMargin);
     const availH = Math.max(150, arenaHeight - topMargin - bottomMargin);
