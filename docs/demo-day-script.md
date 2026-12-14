@@ -6,8 +6,8 @@ Target runtime: **3m 45s – 4m 15s** (strict hard limit: **5 minutes**).
 
 Have your **slides**, **demo video**, **3 tabs**, and **terminal** ready so you can share immediately:
 
-1. **Slides (Turbin3 strict 5-slide cut — use this tomorrow):** `capstone/Cat-and-Mouse-Demo-Day-5-Slides.pptx` (6-slide showcase version in `capstone/Cat-and-Mouse-Pitch-Deck.pptx`)
-2. **Gameplay Demo Video (18.6s crisp MP4):** `docs/cat-mouse-gameplay-demo.mp4` — shows Flying Blue Slipper snipe, Mouse `+3` stamina bank, Kitchen Spin rolling `Espresso +2`, full Round 1 → Round 2 role swap (8-way Mouse movement), and the Metaplex Core Wardrobe in 18 seconds flat!
+1. **Slides (Turbin3 strict 5-slide cut — use this tomorrow):** `capstone/Cat-and-Mouse-Demo-Day-5-Slides.pptx` (6-slide showcase version in `capstone/Cat-and-Mouse-Pitch-Deck.pptx`) — **Slide 4 has the 18.6s animated gameplay loop embedded right inside the wooden board frame**, so it auto-plays and loops in Presentation Mode (`F5`) with zero clicks or window switching!
+2. **Standalone Backup MP4 (optional):** `docs/cat-mouse-gameplay-demo.mp4` (same 18.6s clip if you ever want full-screen playback outside slides).
 3. **Tab 1 — Live Web App:** https://rasty-sketch.github.io/cat-mouse-game/ (already loaded on the live Kitchen Tabletop board)
 4. **Tab 2 — GitHub Repo README:** https://github.com/rasty-sketch/cat-mouse-game (scrolled near the Architecture Diagram & Devnet Deployment table)
 5. **Tab 3 — Solscan Devnet Program:** https://solscan.io/account/BA3S3ed2x2nDiq2XHYg3BPqnmF2oKL6imUHah8zFvu9v?cluster=devnet
