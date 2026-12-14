@@ -6,7 +6,7 @@ Target runtime: **3m 45s – 4m 15s** (strict hard limit: **5 minutes**).
 
 Have your **slides**, **demo video**, **3 tabs**, and **terminal** ready so you can share immediately:
 
-1. **Slides (Turbin3 strict 5-slide cut):** `capstone/Cat-and-Mouse-Demo-Day-5-Slides.pptx` (Full 7-slide builder pitch deck is in `capstone/Cat-and-Mouse-Pitch-Deck.pptx`)
+1. **Slides (Turbin3 strict 5-slide cut — use this tomorrow):** `capstone/Cat-and-Mouse-Demo-Day-5-Slides.pptx` (6-slide showcase version in `capstone/Cat-and-Mouse-Pitch-Deck.pptx`)
 2. **Gameplay Demo Video (18.6s crisp MP4):** `docs/cat-mouse-gameplay-demo.mp4` — shows Flying Blue Slipper snipe, Mouse `+3` stamina bank, Kitchen Spin rolling `Espresso +2`, full Round 1 → Round 2 role swap (8-way Mouse movement), and the Metaplex Core Wardrobe in 18 seconds flat!
 3. **Tab 1 — Live Web App:** https://rasty-sketch.github.io/cat-mouse-game/ (already loaded on the live Kitchen Tabletop board)
 4. **Tab 2 — GitHub Repo README:** https://github.com/rasty-sketch/cat-mouse-game (scrolled near the Architecture Diagram & Devnet Deployment table)
@@ -17,11 +17,13 @@ Have your **slides**, **demo video**, **3 tabs**, and **terminal** ready so you 
 
 ## Timed Talk Track
 
-### 0:00 – 0:45 | Hook & The Real Design Challenge *(Slides 1–2)*
-- "Hi everyone — I built **Cat & Mouse**, a simultaneous-move tactical tabletop game running natively on Solana Devnet."
-- "Solana already has awesome gaming infra — MagicBlock Ephemeral Rollups and Session Keys already solved fast loops and wallet popups. The specific puzzle I wanted to build cleanly on **pure Solana L1** is **hidden simultaneous-move strategy** — think Chess meets Battleship."
-- "If Move 1 is visible to anyone — your opponent, the mempool, or even a game server — before Move 2 commits, the whole mind-game breaks. And paying VRF oracle fees every few turns for random power-ups is overkill when players are already committing secret salts every turn."
-- "So one single SHA-256 commit-reveal loop in Cat & Mouse solves all three at once: hidden simultaneous moves, free zero-oracle power drops from both players' revealed salts, and trustless on-chain timeouts."
+### 0:00 – 0:45 | Hook & The Design Challenge *(Slides 1–2)*
+- "Hi everyone — I built **Cat & Mouse**, a simultaneous-move 2.5D tabletop strategy game running natively on Solana Devnet."
+- "Building a simultaneous hidden-move strategy game on a public chain comes down to three engineering problems:
+  1. **No peeking:** Both players choose their turn at the same time — if Move 1 leaks before Move 2 commits, the mind-game breaks.
+  2. **Fair randomness without bloat:** Rather than paying VRF oracle fees every few turns for power-ups, both players are already committing secret 32-byte salts every turn — hashing both salts on-chain gives provably fair power drops for free.
+  3. **Trustless escrow & recovery:** Stakes need to settle automatically, resist stalling past deadlines, and never rely on a centralized server."
+- "One SHA-256 commit-reveal loop in Cat & Mouse solves all three cleanly on-chain."
 
 ### 0:45 – 1:45 | Architecture & Live Gameplay *(Slides 3–4 + Play 18s MP4 Demo)*
 - "Under the hood, the exact same pure-Rust `cat_mouse_engine` compiles to **WASM** for 0ms browser previews and practice mode, and into our **Anchor 1.1.2** program (`BA3S3ed2...vu9v`) on Solana Devnet — so client and contract can never drift."
