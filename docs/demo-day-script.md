@@ -4,12 +4,14 @@ Target runtime: **3m 45s – 4m 15s** (strict hard limit: **5 minutes**).
 
 ## Pre-Flight Checklist (5 Minutes Before Your Slot)
 
-Have **3 tabs** and **1 terminal** already open so you can share your screen the second your name is called:
+Have your **slides**, **demo video**, **3 tabs**, and **terminal** ready so you can share immediately:
 
-1. **Tab 1 — Live Web App:** https://rasty-sketch.github.io/cat-mouse-game/ (already loaded on the live Kitchen Tabletop board)
-2. **Tab 2 — GitHub Repo README:** https://github.com/rasty-sketch/cat-mouse-game (scrolled near the Architecture Diagram & Devnet Deployment table)
-3. **Tab 3 — Solscan Devnet Program:** https://solscan.io/account/BA3S3ed2x2nDiq2XHYg3BPqnmF2oKL6imUHah8zFvu9v?cluster=devnet
-4. **Terminal (or 45-second pre-recorded backup clip):** Ready in `/home/rastii/cat-mouse-game` with `pnpm run test:devnet` (takes ~70s live — **recommended:** record a quick terminal capture or show the real live output/Solscan txs while explaining, or kick off `pnpm run test:devnet` at 0:30 so it finishes right on cue at 1:45).
+1. **Slides (Turbin3 strict 5-slide cut):** `capstone/Cat-and-Mouse-Demo-Day-5-Slides.pptx` (Full 9-slide Superteam hackathon pitch deck is in `capstone/Cat-and-Mouse-Pitch-Deck.pptx`)
+2. **Gameplay Demo Video (18.6s crisp MP4):** `docs/cat-mouse-gameplay-demo.mp4` — shows Flying Blue Slipper snipe, Mouse `+3` stamina bank, Kitchen Spin rolling `Espresso +2`, full Round 1 → Round 2 role swap (8-way Mouse movement), and the Metaplex Core Wardrobe in 18 seconds flat!
+3. **Tab 1 — Live Web App:** https://rasty-sketch.github.io/cat-mouse-game/ (already loaded on the live Kitchen Tabletop board)
+4. **Tab 2 — GitHub Repo README:** https://github.com/rasty-sketch/cat-mouse-game (scrolled near the Architecture Diagram & Devnet Deployment table)
+5. **Tab 3 — Solscan Devnet Program:** https://solscan.io/account/BA3S3ed2x2nDiq2XHYg3BPqnmF2oKL6imUHah8zFvu9v?cluster=devnet
+6. **Terminal (or pre-recorded backup clip):** Ready in `/home/rastii/cat-mouse-game` with `pnpm run test:devnet` (takes ~70s live because `UC-08b` waits out the 60s on-chain timeout — kick it off early or show a recording to stay safely under 5 minutes).
 
 ---
 
