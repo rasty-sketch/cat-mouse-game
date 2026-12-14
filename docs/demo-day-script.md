@@ -6,7 +6,7 @@ Target runtime: **3m 45s – 4m 15s** (strict hard limit: **5 minutes**).
 
 Have your **slides**, **demo video**, **3 tabs**, and **terminal** ready so you can share immediately:
 
-1. **Slides (Turbin3 strict 5-slide cut):** `capstone/Cat-and-Mouse-Demo-Day-5-Slides.pptx` (Full 9-slide Superteam hackathon pitch deck is in `capstone/Cat-and-Mouse-Pitch-Deck.pptx`)
+1. **Slides (Turbin3 strict 5-slide cut):** `capstone/Cat-and-Mouse-Demo-Day-5-Slides.pptx` (Full 7-slide builder pitch deck is in `capstone/Cat-and-Mouse-Pitch-Deck.pptx`)
 2. **Gameplay Demo Video (18.6s crisp MP4):** `docs/cat-mouse-gameplay-demo.mp4` — shows Flying Blue Slipper snipe, Mouse `+3` stamina bank, Kitchen Spin rolling `Espresso +2`, full Round 1 → Round 2 role swap (8-way Mouse movement), and the Metaplex Core Wardrobe in 18 seconds flat!
 3. **Tab 1 — Live Web App:** https://rasty-sketch.github.io/cat-mouse-game/ (already loaded on the live Kitchen Tabletop board)
 4. **Tab 2 — GitHub Repo README:** https://github.com/rasty-sketch/cat-mouse-game (scrolled near the Architecture Diagram & Devnet Deployment table)
@@ -17,21 +17,16 @@ Have your **slides**, **demo video**, **3 tabs**, and **terminal** ready so you 
 
 ## Timed Talk Track
 
-### 0:00 – 0:45 | Hook, Problem & Solution *(Show Tab 1: Live Tabletop UI)*
-- "Hi everyone — I built **Cat & Mouse**, a simultaneous-move tactical tabletop strategy game running on Solana Devnet."
-- "Building a real-time simultaneous strategy game on a public blockchain runs into three big UX and security problems:
-  1. **Front-running:** If moves are public, player 2 just counters player 1.
-  2. **Wallet popup fatigue:** Nobody wants to approve 30 Phantom popups in a single match.
-  3. **Custody & stalled wagers:** If a game server holds keys or a losing player walks away, players lose trust or funds."
-- "Here's how Cat & Mouse solves all three while feeling like a native game:" *(play 1–2 animated turns on the live Kitchen Tabletop board)*
-  - "Same pure-Rust rules engine compiled to **WASM** in the browser for 0ms move previews, and compiled into our **Anchor 1.1.2** program on Solana Devnet for authoritative resolution."
+### 0:00 – 0:45 | Hook & The Real Design Challenge *(Slides 1–2)*
+- "Hi everyone — I built **Cat & Mouse**, a simultaneous-move tactical tabletop game running natively on Solana Devnet."
+- "Solana already has awesome gaming infra — MagicBlock Ephemeral Rollups and Session Keys already solved fast loops and wallet popups. The specific puzzle I wanted to build cleanly on **pure Solana L1** is **hidden simultaneous-move strategy** — think Chess meets Battleship."
+- "If Move 1 is visible to anyone — your opponent, the mempool, or even a game server — before Move 2 commits, the whole mind-game breaks. And paying VRF oracle fees every few turns for random power-ups is overkill when players are already committing secret salts every turn."
+- "So one single SHA-256 commit-reveal loop in Cat & Mouse solves all three at once: hidden simultaneous moves, free zero-oracle power drops from both players' revealed salts, and trustless on-chain timeouts."
 
-### 0:45 – 1:45 | Architecture & On-Chain Design *(Show Tab 2: README Diagrams & Spec)*
-- "Under the hood, the Anchor program (`BA3S3ed2...vu9v`) manages four PDA types: `GlobalConfig`, `OutfitClaimReceipt`, `MatchAccount`, and a dedicated 0-byte SOL escrow `vault`."
-- "**Zero wallet popups during play:** Players sign *once* at `create_match` or `join_match` to deposit their wager and register an ephemeral, match-scoped **Session Key**. That session key can *only* sign `lock` and `reveal` turns for this match — never move SOL."
-- "**Fair simultaneous turns + zero-oracle randomness:** Every turn uses domain-separated SHA-256 commit-reveal (`batch_lock_turns` → `batch_reveal_turns`). Both players' hidden 32-byte salts combine on-chain to roll the Cat's **Kitchen Spin** power wheel — Cheese Crates, Butter Slicks, Mousetraps, Rolling Pins — with zero oracle dependency."
-- "**Cosmetic-only Metaplex Core NFTs:** Players can claim one free starter outfit NFT via CPI into our official Metaplex Core collection. On-chain `create_match` / `join_match` verifies ownership, collection, and exact asset name — with zero gameplay advantage."
-- "**Zero custody:** Our optional Rust Axum coordinator only pairs players and co-signs shared batch transactions. If it ever goes down, players can finish turns directly or call permissionless `cancel_match` / `claim_timeout`."
+### 0:45 – 1:45 | Architecture & Live Gameplay *(Slides 3–4 + Play 18s MP4 Demo)*
+- "Under the hood, the exact same pure-Rust `cat_mouse_engine` compiles to **WASM** for 0ms browser previews and practice mode, and into our **Anchor 1.1.2** program (`BA3S3ed2...vu9v`) on Solana Devnet — so client and contract can never drift."
+- "We use match-scoped Session Keys and an optional, non-custodial Rust Axum relay that co-signs batched lock/reveal transactions — it never sees moves early, never holds keys or SOL, and if it goes offline players fall back directly to permissionless `lock_turn`, `reveal_turn`, `cancel_match`, and `claim_timeout` on L1."
+- *(Play `docs/cat-mouse-gameplay-demo.mp4` — 18 seconds!)* "Here's how Kitchen Chaos actually plays out: Mouse moves 8-way and can `Stay` to bank uncapped stamina for huge dashes; Cat ramps speed 1→2→3 and spins 1 of 6 powers derived directly from both players' revealed commit salts — Cheese Crates, Flying Slippers, Rolling Pins, Melted Butter, Snap Traps, Espresso Zoom — then roles swap for Round 2, with optional zero-advantage Metaplex Core hats verified on-chain."
 
 ### 1:45 – 3:15 | Devnet Verification & Passing Tests Demo *(Show Terminal / Recording + Tab 3: Solscan)*
 - "Let's look at the tests running live against Solana Devnet (`pnpm run test:devnet`):"
