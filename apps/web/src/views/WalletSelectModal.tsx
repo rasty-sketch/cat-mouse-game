@@ -1,13 +1,20 @@
 import { useEffect, useState } from "react";
-import { useWallet } from "@solana/wallet-adapter-react";
+import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import type { WalletName } from "@solana/wallet-adapter-base";
+import { useGameStore } from "../store/gameStore";
 
 interface WalletSelectModalProps {
   onClose: () => void;
 }
 
 export function WalletSelectModal({ onClose }: WalletSelectModalProps) {
+  const { connection } = useConnection();
   const wallet = useWallet();
+  const walletBalanceSol = useGameStore((s) => s.walletBalanceSol);
+  const isAirdropping = useGameStore((s) => s.isAirdropping);
+  const requestDevnetAirdrop = useGameStore((s) => s.requestDevnetAirdrop);
+  const refreshWalletBalance = useGameStore((s) => s.refreshWalletBalance);
+
   const [pendingName, setPendingName] = useState<WalletName | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -37,24 +44,57 @@ export function WalletSelectModal({ onClose }: WalletSelectModalProps) {
     };
   }, [onClose, pendingName, wallet]);
 
+  useEffect(() => {
+    if (wallet.publicKey) {
+      void refreshWalletBalance(connection, wallet.publicKey);
+    }
+  }, [connection, refreshWalletBalance, wallet.publicKey]);
+
   const detectedWallets = wallet.wallets;
 
   return (
     <div className="modal-scrim" onClick={onClose}>
-      <div className="recipe-modal" onClick={(e) => e.stopPropagation()}>
-        <h2>Connect Solana Wallet</h2>
+      <div
+        className="recipe-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="wallet-modal-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 id="wallet-modal-title">Connect Solana Devnet Wallet</h2>
         <p className="recipe-sub">
-          Choose a Solana Devnet wallet for on-chain matches, optional test-SOL wagers, and free
-          Metaplex Core starter outfits. Session keys keep gameplay popup-free after entry!
+          Switch Phantom / Solflare / Backpack to <strong>Solana Devnet</strong> (Testnet mode)
+          for free on-chain matches, test-SOL wagers, and free Metaplex Core starter outfits.
+          Session keys keep gameplay popup-free after entry!
         </p>
 
         {wallet.connected && wallet.publicKey ? (
           <div style={{ marginBottom: "0.85rem" }}>
             <span className="section-label" style={{ marginTop: 0 }}>
-              Connected Wallet ({wallet.wallet?.adapter.name ?? "Solana"})
+              Connected Wallet ({wallet.wallet?.adapter.name ?? "Solana"}) &bull; Devnet Balance:{" "}
+              <strong>
+                {walletBalanceSol !== null ? `${walletBalanceSol.toFixed(4)} SOL` : "Loading..."}
+              </strong>
             </span>
             <input className="field-input" readOnly value={wallet.publicKey.toBase58()} />
-            <div style={{ marginTop: "0.65rem", display: "flex", gap: "0.5rem" }}>
+            <div style={{ marginTop: "0.65rem", display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="wood-chip-btn accent-amber"
+                disabled={isAirdropping}
+                onClick={() => wallet.publicKey && void requestDevnetAirdrop(connection, wallet.publicKey)}
+              >
+                {isAirdropping ? "Requesting 1 SOL..." : "Request 1 Free Devnet SOL"}
+              </button>
+              <a
+                href="https://faucet.solana.com/"
+                target="_blank"
+                rel="noreferrer"
+                className="wood-chip-btn"
+                style={{ textDecoration: "none" }}
+              >
+                Solana Web Faucet ↗
+              </a>
               <button
                 type="button"
                 className="wood-chip-btn"

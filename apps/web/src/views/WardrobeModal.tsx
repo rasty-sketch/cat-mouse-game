@@ -5,9 +5,10 @@ import { useGameStore } from "../store/gameStore";
 
 interface WardrobeModalProps {
   onClose: () => void;
+  onOpenWallet: () => void;
 }
 
-export function WardrobeModal({ onClose }: WardrobeModalProps) {
+export function WardrobeModal({ onClose, onOpenWallet }: WardrobeModalProps) {
   const { connection } = useConnection();
   const wallet = useWallet();
 
@@ -21,11 +22,18 @@ export function WardrobeModal({ onClose }: WardrobeModalProps) {
 
   return (
     <div className="modal-scrim" onClick={onClose}>
-      <div className="recipe-modal" onClick={(e) => e.stopPropagation()}>
-        <h2>Kitchen Wardrobe (Cosmetic Outfits)</h2>
+      <div
+        className="recipe-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="wardrobe-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 id="wardrobe-title">Kitchen Wardrobe (Cosmetic Outfits)</h2>
         <p className="recipe-sub">
           Outfits change your Cat &amp; Mouse tabletop look with zero competitive advantage.
-          Each wallet can mint 1 free Metaplex Core (<code>mpl-core</code>) starter NFT on Solana!
+          Each wallet can mint 1 free Metaplex Core (<code>mpl-core</code>) starter NFT on Solana
+          Devnet!
         </p>
 
         <div className="choice-grid">
@@ -72,6 +80,18 @@ export function WardrobeModal({ onClose }: WardrobeModalProps) {
                       Mint Free Starter NFT
                     </button>
                   )}
+                  {item.styleId !== 0 && !wallet.publicKey && (
+                    <button
+                      type="button"
+                      className="wood-chip-btn accent-sage"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenWallet();
+                      }}
+                    >
+                      Connect to Mint
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -83,9 +103,11 @@ export function WardrobeModal({ onClose }: WardrobeModalProps) {
             Minted <code>mpl-core</code> Asset: <code>{claimedOutfitAsset}</code>
           </p>
         )}
-        {sessionMode !== "onchain" && (
+        {equippedOutfit !== 0 && equippedOutfit !== claimedOutfitStyle && (
           <p className="recipe-sub" style={{ marginTop: "0.65rem", marginBottom: 0 }}>
-            Tip: In Practice &amp; Pass-and-Play modes, you can freely preview any hat right now!
+            {sessionMode === "onchain"
+              ? "Note: Only your minted starter NFT can be verified on-chain; unminted selections fall back to Classic when entering a Solana match."
+              : "Tip: In Practice & Pass-and-Play modes, you can freely preview any hat right now! Mint one on Devnet to wear it in on-chain matches."}
           </p>
         )}
 

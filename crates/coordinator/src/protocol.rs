@@ -6,7 +6,27 @@ pub struct HealthResponse {
     pub ok: bool,
     pub service: &'static str,
     pub fee_payer_pubkey: String,
+    pub cosign_enabled: bool,
     pub program_id: String,
+    pub online_count: usize,
+    pub waiting_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LobbyResponse {
+    pub ok: bool,
+    pub online_count: usize,
+    pub waiting: Vec<LobbyQueueItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LobbyQueueItem {
+    pub entry_id: String,
+    pub wallet_short: String,
+    pub display_name: String,
+    pub wager_lamports: u64,
+    pub ruleset: Ruleset,
+    pub waiting_since_ms: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -29,11 +49,18 @@ pub struct ErrorResponse {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientWsMessage {
+    Ping,
+    GetLobby,
     JoinQueue {
         wallet: String,
         display_name: String,
         wager_lamports: u64,
         ruleset: Ruleset,
+    },
+    AcceptQueueEntry {
+        entry_id: String,
+        wallet: String,
+        display_name: String,
     },
     LeaveQueue {
         wallet: String,
@@ -42,10 +69,17 @@ pub enum ClientWsMessage {
         room_id: String,
         wallet: Option<String>,
     },
+    LeaveRoom {
+        room_id: String,
+    },
     AnnounceMatchCreated {
         room_id: String,
         match_pubkey: String,
         creator: String,
+    },
+    AbortMatchSetup {
+        room_id: String,
+        reason: String,
     },
     SubmitLockIntent {
         room_id: String,
@@ -61,6 +95,13 @@ pub enum ClientWsMessage {
         round_number: u8,
         turn_number: u8,
         partial_tx_base64: String,
+    },
+    ReportBatchFailure {
+        room_id: String,
+        phase: String,
+        round_number: u8,
+        turn_number: u8,
+        error: String,
     },
     SubmitRevealIntent {
         room_id: String,
@@ -83,9 +124,18 @@ pub enum ClientWsMessage {
 pub enum ServerWsEvent {
     Welcome {
         fee_payer_pubkey: String,
+        cosign_enabled: bool,
+        online_count: usize,
+        waiting: Vec<LobbyQueueItem>,
+    },
+    Pong,
+    LobbySnapshot {
+        online_count: usize,
+        waiting: Vec<LobbyQueueItem>,
     },
     QueueWaiting {
         bucket_key: String,
+        entry_id: String,
     },
     QueueMatched {
         room_id: String,
@@ -100,10 +150,18 @@ pub enum ServerWsEvent {
         peer_count: usize,
         match_pubkey: Option<String>,
     },
+    PeerPresence {
+        room_id: String,
+        peer_count: usize,
+    },
     MatchReadyToJoin {
         room_id: String,
         match_pubkey: String,
         creator: String,
+    },
+    MatchSetupAborted {
+        room_id: String,
+        reason: String,
     },
     PeerLockedIntent {
         room_id: String,
@@ -126,6 +184,13 @@ pub enum ServerWsEvent {
         round_number: u8,
         turn_number: u8,
         partial_tx_base64: String,
+    },
+    BatchRetryNeeded {
+        room_id: String,
+        phase: String,
+        round_number: u8,
+        turn_number: u8,
+        error: String,
     },
     PeerRevealedIntent {
         room_id: String,

@@ -1,0 +1,45 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cat-mouse-game",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/health", "/api/*", "/ws"]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "COORDINATOR_HUB",
+        "class_name": "CoordinatorHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["CoordinatorHub"]
+    }
+  ],
+  "vars": {
+    "CAT_MOUSE_PROGRAM_ID": "BA3S3ed2x2nDiq2XHYg3BPqnmF2oKL6imUHah8zFvu9v",
+    "SOLANA_RPC_URL": "https://api.devnet.solana.com",
+    "ALLOWED_ORIGINS": "https://rasty-sketch.github.io,http://localhost:5173,http://127.0.0.1:5173"
+  }
+}

@@ -8,7 +8,9 @@ A simultaneous-move tactical tabletop game on Solana combining a **shared pure-R
 
 | Resource | Address / Link |
 | --- | --- |
-| **Live Web App (GitHub Pages)** | https://rasty-sketch.github.io/cat-mouse-game/ |
+| **Live Web App + Coordinator (Cloudflare Workers)** | https://cat-mouse-game.rasty-sketch.workers.dev/ |
+| **Live Web App Mirror (GitHub Pages)** | https://rasty-sketch.github.io/cat-mouse-game/ |
+| **Live Coordinator Health Endpoint** | https://cat-mouse-game.rasty-sketch.workers.dev/health |
 | **Devnet Program ID (`cat_mouse`)** | [`BA3S3ed2x2nDiq2XHYg3BPqnmF2oKL6imUHah8zFvu9v`](https://solscan.io/account/BA3S3ed2x2nDiq2XHYg3BPqnmF2oKL6imUHah8zFvu9v?cluster=devnet) |
 | **GlobalConfig PDA** | [`GfvnTkfHNcHQmgGuv2JcwM6RHheyp8iNjiL4YPFr7cpC`](https://solscan.io/account/GfvnTkfHNcHQmgGuv2JcwM6RHheyp8iNjiL4YPFr7cpC?cluster=devnet) |
 | **Metaplex Core Outfit Collection** | [`4MjyyyT4Q738Tm6mcyqWC6SoxQMJbmKE9xrd8MkzHKYc`](https://solscan.io/account/4MjyyyT4Q738Tm6mcyqWC6SoxQMJbmKE9xrd8MkzHKYc?cluster=devnet) |
@@ -143,13 +145,13 @@ The full formal specification covering all **49 requirements (`REQ-01`–`REQ-49
 | `IX-02` | `update_config` | `UC-01` | `admin` | Updates `treasury`, `fee_bps`, default timeouts, or `paused` flag for *future* matches only; active matches retain snapshotted terms. |
 | `IX-03` | `claim_starter_outfit` | `UC-02` | `player`, `outfit_asset` | Mints one optional Metaplex Core cosmetic NFT (`1`: Chef Toque, `2`: Bandit Bandana, `3`: Cozy Nightcap) into the official collection via CPI and writes `OutfitClaimReceipt`. |
 | `IX-04` | `create_match` | `UC-03` | `creator` | Snapshots config terms & validated `Ruleset`, verifies optional `mpl-core` outfit ownership + collection + exact name, registers `session_keys[0]`, and transfers `wager_lamports` (`0` or `>= 0.001 SOL`) into `vault`. |
-| `IX-05` | `join_match` | `UC-04` | `opponent` | Rejects self-join, expired `join_deadline`, or paused protocol; verifies optional outfit, registers `session_keys[1]`, transfers matching wager into `vault`, spawns Round 1, and transitions to `Active`. |
+| `IX-05` | `join_match` | `UC-04` | `opponent` | Rejects self-join or expired `join_deadline`; verifies optional outfit, registers `session_keys[1]`, transfers matching wager into `vault`, spawns Round 1, and transitions to `Active`. |
 | `IX-06` | `lock_turn` | `UC-05` | Seat wallet or Session Key | Individual fallback: records a single seat's 32-byte SHA-256 commitment and advances phase to `AwaitingReveals` once both seats lock. |
 | `IX-07` | `batch_lock_turns` | `UC-05` | `fee_payer`, both Seat signers | Coordinator-friendly single-tx lock for both seats simultaneously (`AwaitingLocks` → `AwaitingReveals`). |
 | `IX-08` | `reveal_turn` | `UC-06` | Seat wallet or Session Key | Individual fallback: verifies `TurnPlan` + `salt` against stored commitment; when both reveals exist, runs `cat_mouse_engine`, emits `TurnResolvedEvent`, and auto-settles on final turn. |
 | `IX-09` | `batch_reveal_turns` | `UC-06` | `fee_payer`, both Seat signers | Coordinator-friendly single-tx reveal for both seats, engine resolution, Kitchen Spin derivation, and automatic payout on final turn. |
 | `IX-10` | `cancel_match` | `UC-07` | `creator` | Cancels a `WaitingForOpponent` match before anyone joins and refunds 100% of `wager_lamports` with zero fee. |
-| `IX-11` | `claim_timeout` | `UC-08` | Any caller (permissionless) | Past `join_deadline` (unmatched): refunds Creator 100%. Past `turn_deadline` (active): awards pot minus fee to the non-stalling player, or refunds both players 100% if both stalled equally. |
+| `IX-11` | `claim_timeout` | `UC-08` | Either participant wallet | Past `join_deadline` (unmatched): refunds Creator 100%. Past `turn_deadline` (active): awards pot (0% fee) to the non-stalling player, or refunds both players 100% if both stalled equally. |
 
 ### Cryptographic Commitments & Provably Fair Entropy
 
@@ -233,7 +235,8 @@ cat-mouse-game/
 ├── programs/
 │   └── cat_mouse/            # Anchor 1.1.2 on-chain program (IX-01..IX-11) + LiteSVM suite (REQ-01..REQ-49)
 ├── apps/
-│   └── web/                  # 2.5D Kitchen Tabletop Diorama (Vite 6 + React 19 + 2D Canvas + GSAP)
+│   ├── web/                  # 2.5D Kitchen Tabletop Diorama (Vite 6 + React 19 + 2D Canvas + GSAP)
+│   └── worker/               # Cloudflare Workers + SQLite Durable Objects Coordinator & Static Asset Host
 ├── scripts/
 │   ├── devnet-e2e.mjs        # Live Solana Devnet E2E test suite (UC-01..UC-08)
 │   └── manage-config.mjs     # Devnet GlobalConfig & Metaplex Core Collection admin CLI

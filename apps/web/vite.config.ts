@@ -11,6 +11,15 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ["cat_mouse_engine_wasm"],
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules/gsap")) return "gsap";
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     fs: {

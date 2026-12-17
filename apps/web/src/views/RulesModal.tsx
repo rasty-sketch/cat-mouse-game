@@ -7,8 +7,14 @@ interface RulesModalProps {
 export function RulesModal({ onClose }: RulesModalProps) {
   return (
     <div className="modal-scrim" onClick={onClose}>
-      <div className="recipe-modal" onClick={(e) => e.stopPropagation()}>
-        <h2>How to Play Cat &amp; Mouse</h2>
+      <div
+        className="recipe-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="rules-modal-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 id="rules-modal-title">How to Play Cat &amp; Mouse</h2>
         <p className="recipe-sub">
           Simultaneous-move mind-game across <strong>2 swapped rounds</strong> (12 turns max each).
           Both players lock secret plans at the same time — the player who catches faster as the Cat

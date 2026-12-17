@@ -49,6 +49,7 @@ import {
   deriveConfigPda,
   deriveMatchPda,
   deriveOutfitClaimPda,
+  parseMatchInviteInput,
   type DecodedMatchAccount,
 } from "../solana/borshCodec";
 import {
@@ -59,9 +60,15 @@ import {
   loadCommitSecret,
   saveCommitSecret,
 } from "../solana/sessionVault";
-import { coordinatorSocket } from "../solana/coordinatorClient";
+import { coordinatorSocket, type LobbyQueueItem } from "../solana/coordinatorClient";
 
 export type PlaySessionMode = "practice_ai" | "pass_and_play" | "onchain";
+export type MatchmakingPhase =
+  | "idle"
+  | "searching"
+  | "matched_creating"
+  | "matched_waiting_creator"
+  | "matched_joining";
 
 export interface ReplayTrigger {
   id: number;
@@ -96,9 +103,25 @@ interface GameStoreState {
   legalTargets: LegalTargets | null;
   plannerMessage: string | null;
 
-  // Replay animation handoff to PixiJS stage
+  // Replay animation handoff to 2D Canvas stage
   isAnimatingReplay: boolean;
   pendingReplay: ReplayTrigger | null;
+  lastAnimatedTurnKey: string | null;
+
+  // Live Coordinator & Lobby state
+  coordinatorConnected: boolean;
+  coordinatorCosignEnabled: boolean;
+  onlineCount: number;
+  lobbyWaiting: LobbyQueueItem[];
+  roomPeerCount: number;
+  matchmakingPhase: MatchmakingPhase;
+  matchedOpponentShort: string | null;
+  queueStartedAtMs: number | null;
+  queueEntryId: string | null;
+
+  // Wallet Devnet balance & faucet helper
+  walletBalanceSol: number | null;
+  isAirdropping: boolean;
 
   // On-chain match state
   onchainMatchPda: string | null;
@@ -133,8 +156,10 @@ interface GameStoreState {
     wallet?: WalletContextState,
   ) => Promise<void>;
 
-  // On-chain entry, wardrobe & recovery actions
-  refreshClaimedOutfit: (connection: Connection, walletPk: PublicKey) => Promise<void>;
+  // On-chain entry, wallet balance, wardrobe & recovery actions
+  refreshWalletBalance: (connection: Connection, walletPk: PublicKey | null) => Promise<void>;
+  requestDevnetAirdrop: (connection: Connection, walletPk: PublicKey) => Promise<boolean>;
+  refreshClaimedOutfit: (connection: Connection, walletPk: PublicKey | null) => Promise<void>;
   claimStarterOutfitOnChain: (
     connection: Connection,
     wallet: WalletContextState,
@@ -152,7 +177,7 @@ interface GameStoreState {
   joinOnChainChallenge: (
     connection: Connection,
     wallet: WalletContextState,
-    matchPdaStr: string,
+    matchPdaOrLink: string,
     roomId?: string,
   ) => Promise<void>;
   joinRandomQueueOnChain: (
@@ -162,12 +187,21 @@ interface GameStoreState {
     preset: "kitchen_chaos" | "classic",
     boardSize: number,
   ) => Promise<void>;
+  acceptLobbyEntryOnChain: (
+    connection: Connection,
+    wallet: WalletContextState,
+    entry: LobbyQueueItem,
+  ) => Promise<void>;
   leaveRandomQueue: (walletPk?: PublicKey | null) => void;
   syncOnChainMatchAccount: (
     connection: Connection,
     matchPdaStr: string,
     viewerWallet?: PublicKey | null,
     hintTxSig?: string,
+  ) => Promise<void>;
+  lockTurnFallbackOnChain: (
+    connection: Connection,
+    wallet: WalletContextState,
   ) => Promise<void>;
   revealTurnFallbackOnChain: (
     connection: Connection,
@@ -184,6 +218,65 @@ interface GameStoreState {
 }
 
 let replaySeq = 1;
+let activeQueueUnsub: (() => void) | null = null;
+
+// Serializes concurrent on-chain sync calls (WS + accountChange + poll) to prevent double replays/reveals
+let syncRunning = false;
+let pendingSyncReq: {
+  connection: Connection;
+  matchPdaStr: string;
+  viewerWallet?: PublicKey | null;
+  hintTxSig?: string;
+} | null = null;
+
+function clearQueueListener(): void {
+  if (activeQueueUnsub) {
+    activeQueueUnsub();
+    activeQueueUnsub = null;
+  }
+}
+
+function shortPubkey(pk: string): string {
+  return pk.length > 10 ? `${pk.slice(0, 4)}..${pk.slice(-4)}` : pk;
+}
+
+function friendlySolanaError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes("User rejected") || raw.includes("rejected the request")) {
+    return "Wallet signature cancelled.";
+  }
+  if (raw.includes("Attempt to debit an account") || raw.includes("no record of a prior credit")) {
+    return "Insufficient Devnet SOL (make sure your wallet is switched to Devnet and click Get Free Devnet SOL).";
+  }
+  if (raw.includes("0x1") && raw.toLowerCase().includes("insufficient")) {
+    return "Insufficient Devnet SOL for wager + rent.";
+  }
+  return raw;
+}
+
+async function sendAndConfirmWalletTx(
+  connection: Connection,
+  wallet: WalletContextState,
+  tx: Transaction,
+  extraSigners?: Keypair[],
+): Promise<string> {
+  if (!wallet.publicKey) {
+    throw new Error("Wallet not connected");
+  }
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+  tx.feePayer = wallet.publicKey;
+  tx.recentBlockhash = blockhash;
+  tx.lastValidBlockHeight = lastValidBlockHeight;
+  if (extraSigners && extraSigners.length > 0) {
+    tx.partialSign(...extraSigners);
+  }
+  const sig = await wallet.sendTransaction(tx, connection, { preflightCommitment: "confirmed" });
+  await connection.confirmTransaction(
+    { signature: sig, blockhash, lastValidBlockHeight },
+    "confirmed",
+  );
+  return sig;
+}
 
 function computeRoleForSeat(matchState: EngineMatchState, seat: 0 | 1): Role {
   if (matchState.round_number === 1) {
@@ -236,6 +329,20 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   isAnimatingReplay: false,
   pendingReplay: null,
+  lastAnimatedTurnKey: null,
+
+  coordinatorConnected: false,
+  coordinatorCosignEnabled: false,
+  onlineCount: 0,
+  lobbyWaiting: [],
+  roomPeerCount: 0,
+  matchmakingPhase: "idle",
+  matchedOpponentShort: null,
+  queueStartedAtMs: null,
+  queueEntryId: null,
+
+  walletBalanceSol: null,
+  isAirdropping: false,
 
   onchainMatchPda: null,
   onchainRoomId: null,
@@ -254,14 +361,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
     // Check URL query params for a shared Solana invite link (`?match=<pda>&room=<id>`)
     const params = new URLSearchParams(window.location.search);
-    const invitedMatch = params.get("match");
-    const invitedRoom = params.get("room");
+    const invitedMatch = params.get("match")?.trim();
+    const invitedRoom = params.get("room")?.trim();
     if (invitedMatch) {
       set({
         sessionMode: "onchain",
         onchainMatchPda: invitedMatch,
         onchainRoomId: invitedRoom || invitedMatch,
-        chainStatusBanner: "Friend challenge loaded! Connect your wallet & click Join Challenge.",
+        chainStatusBanner: "Friend challenge loaded! Connect your Devnet wallet & click Accept & Join.",
       });
       return;
     }
@@ -296,6 +403,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   startPracticeMatch: (mode, preset, boardSize) => {
     if (!get().wasmReady) return;
+    const prevRoom = get().onchainRoomId;
+    if (prevRoom) {
+      coordinatorSocket.leaveRoom(prevRoom);
+    }
+    if (typeof window !== "undefined" && window.location.search.includes("match=")) {
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+
     const ruleset = wasmBuildRuleset(preset, boardSize, boardSize);
     const matchState = wasmCreateMatch(ruleset);
     const role = computeRoleForSeat(matchState, 0);
@@ -315,13 +430,17 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       queuedAbility: null,
       legalTargets,
       plannerMessage: null,
+      lastAnimatedTurnKey: null,
       onchainMatchPda: null,
       onchainRoomId: null,
       onchainDecoded: null,
+      roomPeerCount: 0,
+      matchmakingPhase: get().inMatchmakingQueue ? "searching" : "idle",
+      matchedOpponentShort: null,
       localLockSubmittedKey: null,
       localRevealSubmittedKey: null,
       lastConfirmedTxSig: null,
-      chainStatusBanner: null,
+      chainStatusBanner: get().inMatchmakingQueue ? get().chainStatusBanner : null,
       peerIntentStatus: null,
     });
   },
@@ -404,7 +523,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
             ? "Butter Slick"
             : "Snap Mousetrap";
 
-      // If Cat replaced an active Espresso Dash, trim excess steps to normal speed
       const trimmedSteps =
         !queuedSteps.includes("stay") && queuedSteps.length > matchState.round.cat_speed
           ? queuedSteps.slice(0, matchState.round.cat_speed)
@@ -477,7 +595,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       return;
     }
 
-    // Move mode: clicking your own starting square toggles Stay Put
     const actorStart = role === "cat" ? matchState.round.cat_pos : matchState.round.mouse_pos;
     if (coord.row === actorStart.row && coord.col === actorStart.col) {
       if (queuedSteps.length === 0) {
@@ -512,7 +629,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       state.queuedAbility?.kind === "place_wall" ? state.queuedAbility.target : null;
     const key = `${coord.row}:${coord.col}`;
 
-    // 1) Try extending from current path tip up to remaining budget (supports multi-tile clicks AND custom L/diagonal turns!)
     const remBudget = Math.max(0, budget - baseSteps.length);
     const fromTip = computeReachablePaths(
       matchState.round.board,
@@ -527,7 +643,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     if (appendPath) {
       chosenSteps = [...baseSteps, ...appendPath];
     } else {
-      // 2) Otherwise re-plot directly from actor's starting square to the clicked destination!
       const fromOrigin = computeReachablePaths(
         matchState.round.board,
         actorStart,
@@ -601,7 +716,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     );
     if (!nextTargets) return;
 
-    // Re-validate post-move directional/range abilities if Cat's projected end tile shifted
     let nextAbility = state.queuedAbility;
     if (nextAbility?.kind === "shoe_snipe") {
       const snipeTarget = nextAbility.target;
@@ -720,6 +834,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     } else if (updated.outcome.result === "draw") {
       msg = "Exact tie! Both players caught in the same number of turns.";
     } else if (updated.round_number === 2 && updated.round.turn_number === 1) {
+      kitchenAudio.playStaminaChime();
       msg = `Round 2 — Roles Swapped! You are now the ${nextRole.toUpperCase()}!`;
     }
 
@@ -857,7 +972,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         matchPda.toBase58(),
       );
 
-      // Broadcast intent to Coordinator room for fast co-signed batching if reachable
+      // Broadcast intent to Coordinator room for fast zero-popup co-signed batching if ready
       const roomId = state.onchainRoomId || matchPda.toBase58();
       const coordReady = await coordinatorSocket.waitUntilReady(900);
       const relayed =
@@ -875,7 +990,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           false,
         );
 
-      // Fallback (direct trustless wallet submission when Coordinator is offline):
+      // Fallback (direct trustless wallet submission when Coordinator is offline or cosign disabled):
       if (!relayed) {
         const lockIx = await buildLockTurnIx({
           signer: wallet.publicKey,
@@ -883,9 +998,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           seat,
           commitment,
         });
-        const tx = new Transaction().add(lockIx);
-        const sig = await wallet.sendTransaction(tx, connection);
-        await connection.confirmTransaction(sig, "confirmed");
+        const sig = await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(lockIx));
         set({ lastConfirmedTxSig: sig });
         await get().syncOnChainMatchAccount(connection, matchPda.toBase58(), wallet.publicKey);
         set({
@@ -894,23 +1007,77 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       } else {
         set({
           chainStatusBanner:
-            "Session Key signed hidden commitment! Waiting for opponent to batch on Solana...",
+            "Session Key signed hidden commitment! Waiting for opponent to lock...",
         });
       }
     } catch (err) {
       set({
         localLockSubmittedKey: null,
-        chainStatusBanner: `Commit error: ${err instanceof Error ? err.message : String(err)}`,
+        chainStatusBanner: `Commit error: ${friendlySolanaError(err)}`,
       });
     } finally {
       set({ isBusyTx: false });
     }
   },
 
+  refreshWalletBalance: async (connection, walletPk) => {
+    if (!walletPk) {
+      set({ walletBalanceSol: null });
+      return;
+    }
+    try {
+      const lamports = await connection.getBalance(walletPk, "confirmed");
+      set({ walletBalanceSol: lamports / LAMPORTS_PER_SOL });
+    } catch {
+      // Ignore transient RPC error
+    }
+  },
+
+  requestDevnetAirdrop: async (connection, walletPk) => {
+    if (get().isAirdropping) return false;
+    set({
+      isAirdropping: true,
+      chainStatusBanner: "Requesting 1 free Devnet SOL from Solana faucet...",
+    });
+    try {
+      const sig = await connection.requestAirdrop(walletPk, LAMPORTS_PER_SOL);
+      const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+      await connection.confirmTransaction(
+        { signature: sig, blockhash, lastValidBlockHeight },
+        "confirmed",
+      );
+      await get().refreshWalletBalance(connection, walletPk);
+      set({
+        chainStatusBanner: "Received +1 Devnet SOL! You're ready to play on-chain.",
+      });
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const rateLimited = msg.includes("429") || msg.toLowerCase().includes("airdrop limit");
+      set({
+        chainStatusBanner: rateLimited
+          ? "Solana Devnet RPC faucet is rate-limited — grab free Devnet SOL at faucet.solana.com."
+          : `Devnet airdrop failed: ${msg}`,
+      });
+      return false;
+    } finally {
+      set({ isAirdropping: false });
+    }
+  },
+
   refreshClaimedOutfit: async (connection, walletPk) => {
+    if (!walletPk) {
+      set({
+        claimedOutfitStyle: null,
+        claimedOutfitAsset: null,
+        walletBalanceSol: null,
+      });
+      return;
+    }
+    void get().refreshWalletBalance(connection, walletPk);
     try {
       const [receiptPda] = deriveOutfitClaimPda(walletPk);
-      const info = await connection.getAccountInfo(receiptPda);
+      const info = await connection.getAccountInfo(receiptPda, "confirmed");
       if (info?.data) {
         const decoded = decodeOutfitReceipt(new Uint8Array(info.data));
         set({
@@ -918,21 +1085,29 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           claimedOutfitAsset: decoded.asset.toBase58(),
           equippedOutfit: decoded.styleId,
         });
+      } else {
+        set({
+          claimedOutfitStyle: null,
+          claimedOutfitAsset: null,
+        });
       }
     } catch {
-      // No claim yet
+      set({
+        claimedOutfitStyle: null,
+        claimedOutfitAsset: null,
+      });
     }
   },
 
   claimStarterOutfitOnChain: async (connection, wallet, styleId) => {
     if (!wallet.publicKey) {
-      set({ chainStatusBanner: "Connect a Solana wallet first to claim your starter NFT!" });
+      set({ chainStatusBanner: "Connect a Solana Devnet wallet first to claim your starter NFT!" });
       return;
     }
     set({ isBusyTx: true, chainStatusBanner: "Minting Metaplex Core starter outfit NFT..." });
     try {
       const [configPda] = deriveConfigPda();
-      const cfgInfo = await connection.getAccountInfo(configPda);
+      const cfgInfo = await connection.getAccountInfo(configPda, "confirmed");
       if (!cfgInfo?.data) {
         throw new Error("GlobalConfig PDA is not initialized on this RPC cluster yet.");
       }
@@ -946,16 +1121,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         styleId,
       });
 
-      const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash();
-      const tx = new Transaction({
-        feePayer: wallet.publicKey,
-        blockhash,
-        lastValidBlockHeight,
-      }).add(ix);
-      tx.partialSign(assetKp);
-
-      const sig = await wallet.sendTransaction(tx, connection);
-      await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
+      await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(ix), [assetKp]);
+      void get().refreshWalletBalance(connection, wallet.publicKey);
 
       set({
         claimedOutfitStyle: styleId,
@@ -965,7 +1132,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       });
     } catch (err) {
       set({
-        chainStatusBanner: `Outfit claim failed: ${err instanceof Error ? err.message : String(err)}`,
+        chainStatusBanner: `Outfit claim failed: ${friendlySolanaError(err)}`,
       });
     } finally {
       set({ isBusyTx: false });
@@ -982,10 +1149,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     roomId,
   ) => {
     if (!wallet.publicKey) {
-      set({ chainStatusBanner: "Connect your Solana wallet first!" });
+      set({ chainStatusBanner: "Connect your Solana Devnet wallet first!" });
       return null;
     }
-    set({ isBusyTx: true, chainStatusBanner: "Creating on-chain match & authorizing Session Key..." });
+    set({
+      isBusyTx: true,
+      chainStatusBanner: "Approve 1 wallet signature to create match & authorize Session Key...",
+    });
     try {
       const ruleset = wasmBuildRuleset(preset, boardSize, boardSize);
       const matchId = customMatchId ?? BigInt(Date.now());
@@ -1012,14 +1182,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         sessionKey: sessionKp.publicKey,
         sessionExpiresAt: expiresAt,
         equippedOutfit: useOutfit,
-        outfitAsset: useOutfit !== 0 && state.claimedOutfitAsset
-          ? new PublicKey(state.claimedOutfitAsset)
-          : null,
+        outfitAsset:
+          useOutfit !== 0 && state.claimedOutfitAsset
+            ? new PublicKey(state.claimedOutfitAsset)
+            : null,
       });
 
-      const tx = new Transaction().add(ix);
-      const sig = await wallet.sendTransaction(tx, connection);
-      await connection.confirmTransaction(sig, "confirmed");
+      const sig = await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(ix));
+      void get().refreshWalletBalance(connection, wallet.publicKey);
 
       const activeRoom = roomId || matchPda.toBase58();
       coordinatorSocket.connect();
@@ -1038,18 +1208,31 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const shareUrl = `${window.location.origin}${window.location.pathname}?match=${matchPda.toBase58()}&room=${activeRoom}`;
       window.history.replaceState({}, "", shareUrl);
 
-      await get().syncOnChainMatchAccount(connection, matchPda.toBase58(), wallet.publicKey);
       set({
         sessionMode: "onchain",
         onchainMatchPda: matchPda.toBase58(),
         onchainRoomId: activeRoom,
         localSeat: 0,
-        chainStatusBanner: `Challenge created! Share link ready (${matchPda.toBase58().slice(0, 8)}...)`,
+        lastConfirmedTxSig: sig,
+        lastAnimatedTurnKey: null,
+        matchmakingPhase: "idle",
+        chainStatusBanner: roomId
+          ? "Match opened on Solana! Waiting for your matched opponent to join..."
+          : `Challenge created! Share link ready (${matchPda.toBase58().slice(0, 8)}...)`,
       });
+      await get().syncOnChainMatchAccount(connection, matchPda.toBase58(), wallet.publicKey);
       return shareUrl;
     } catch (err) {
+      if (roomId) {
+        coordinatorSocket.send({
+          type: "abort_match_setup",
+          room_id: roomId,
+          reason: "Matched creator cancelled or failed to initialize the match.",
+        });
+      }
       set({
-        chainStatusBanner: `Create match failed: ${err instanceof Error ? err.message : String(err)}`,
+        matchmakingPhase: "idle",
+        chainStatusBanner: `Create match failed: ${friendlySolanaError(err)}`,
       });
       return null;
     } finally {
@@ -1057,17 +1240,41 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }
   },
 
-  joinOnChainChallenge: async (connection, wallet, matchPdaStr, roomId) => {
+  joinOnChainChallenge: async (connection, wallet, matchPdaOrLink, roomId) => {
     if (!wallet.publicKey) {
-      set({ chainStatusBanner: "Connect your Solana wallet first!" });
+      set({ chainStatusBanner: "Connect your Solana Devnet wallet first!" });
       return;
     }
-    set({ isBusyTx: true, chainStatusBanner: "Joining on-chain challenge & authorizing Session Key..." });
+    let parsed: { matchPda: string; roomId: string | null };
     try {
-      const matchPda = new PublicKey(matchPdaStr.trim());
+      parsed = parseMatchInviteInput(matchPdaOrLink);
+    } catch (err) {
+      set({
+        chainStatusBanner: `Invalid challenge address or invite link: ${friendlySolanaError(err)}`,
+      });
+      return;
+    }
+
+    const matchPdaStr = parsed.matchPda;
+    const activeRoom = roomId || parsed.roomId || matchPdaStr;
+    const matchPda = new PublicKey(matchPdaStr);
+
+    // Persist match PDA & room IMMEDIATELY so if wallet popup fails/cancels, user keeps the Retry button!
+    set({
+      sessionMode: "onchain",
+      onchainMatchPda: matchPdaStr,
+      onchainRoomId: activeRoom,
+      isBusyTx: true,
+      chainStatusBanner: "Approve 1 wallet signature to join match & authorize Session Key...",
+    });
+    const shareUrl = `${window.location.origin}${window.location.pathname}?match=${matchPdaStr}&room=${activeRoom}`;
+    window.history.replaceState({}, "", shareUrl);
+    await get().syncOnChainMatchAccount(connection, matchPdaStr, wallet.publicKey);
+
+    try {
       const sessionKp = await getOrCreateMatchSessionKey(
         wallet.publicKey.toBase58(),
-        matchPda.toBase58(),
+        matchPdaStr,
       );
       const expiresAt = BigInt(Math.floor(Date.now() / 1000) + 7200);
       const state = get();
@@ -1082,16 +1289,15 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         sessionKey: sessionKp.publicKey,
         sessionExpiresAt: expiresAt,
         equippedOutfit: useOutfit,
-        outfitAsset: useOutfit !== 0 && state.claimedOutfitAsset
-          ? new PublicKey(state.claimedOutfitAsset)
-          : null,
+        outfitAsset:
+          useOutfit !== 0 && state.claimedOutfitAsset
+            ? new PublicKey(state.claimedOutfitAsset)
+            : null,
       });
 
-      const tx = new Transaction().add(ix);
-      const sig = await wallet.sendTransaction(tx, connection);
-      await connection.confirmTransaction(sig, "confirmed");
+      const sig = await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(ix));
+      void get().refreshWalletBalance(connection, wallet.publicKey);
 
-      const activeRoom = roomId || matchPda.toBase58();
       coordinatorSocket.connect();
       coordinatorSocket.send({
         type: "subscribe_room",
@@ -1099,17 +1305,18 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         wallet: wallet.publicKey.toBase58(),
       });
 
-      await get().syncOnChainMatchAccount(connection, matchPda.toBase58(), wallet.publicKey);
       set({
-        sessionMode: "onchain",
-        onchainMatchPda: matchPda.toBase58(),
-        onchainRoomId: activeRoom,
         localSeat: 1,
+        lastConfirmedTxSig: sig,
+        lastAnimatedTurnKey: null,
+        matchmakingPhase: "idle",
         chainStatusBanner: "Match live on Solana! Session Key active — zero wallet popups during play!",
       });
+      await get().syncOnChainMatchAccount(connection, matchPdaStr, wallet.publicKey);
     } catch (err) {
       set({
-        chainStatusBanner: `Join failed: ${err instanceof Error ? err.message : String(err)}`,
+        matchmakingPhase: "idle",
+        chainStatusBanner: `Join failed: ${friendlySolanaError(err)} — click Accept & Join to retry.`,
       });
     } finally {
       set({ isBusyTx: false });
@@ -1118,77 +1325,187 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   joinRandomQueueOnChain: async (connection, wallet, wagerSol, preset, boardSize) => {
     if (!wallet.publicKey) {
-      set({ chainStatusBanner: "Connect your Solana wallet to enter random matchmaking!" });
+      set({ chainStatusBanner: "Connect your Solana Devnet wallet to enter random matchmaking!" });
       return;
     }
+    clearQueueListener();
+    const myWalletStr = wallet.publicKey.toBase58();
     const ruleset = wasmBuildRuleset(preset, boardSize, boardSize);
     const wagerLamports = Math.round(wagerSol * LAMPORTS_PER_SOL);
     set({
       inMatchmakingQueue: true,
+      matchmakingPhase: "searching",
+      queueStartedAtMs: Date.now(),
+      matchedOpponentShort: null,
       chainStatusBanner: "Connecting to Coordinator matchmaking server...",
     });
 
-    const ready = await coordinatorSocket.waitUntilReady(2500);
-    if (!ready) {
+    const connected = await coordinatorSocket.waitUntilConnected(3000);
+    if (!connected) {
       set({
         inMatchmakingQueue: false,
+        matchmakingPhase: "idle",
+        queueStartedAtMs: null,
         chainStatusBanner:
-          "Coordinator offline (run `pnpm dev:coordinator` or set VITE_COORDINATOR_WS_URL, or use Invite Link).",
+          "Coordinator unreachable right now — retry shortly or use Friend Invite Link.",
       });
       return;
     }
 
-    const unsub = coordinatorSocket.onEvent(async (ev) => {
-      if (ev.type === "queue_matched" && wallet.publicKey) {
-        unsub();
-        set({ inMatchmakingQueue: false });
-        if (ev.creator_wallet === wallet.publicKey.toBase58()) {
-          await get().createOnChainChallenge(
-            connection,
-            wallet,
-            wagerSol,
-            preset,
-            boardSize,
-            BigInt(ev.suggested_match_id),
-            ev.room_id,
-          );
-        } else {
-          coordinatorSocket.send({
-            type: "subscribe_room",
-            room_id: ev.room_id,
-            wallet: wallet.publicKey.toBase58(),
-          });
-          set({
-            sessionMode: "onchain",
-            onchainRoomId: ev.room_id,
-            chainStatusBanner: "Opponent matched! Waiting for creator to initialize match PDA...",
-          });
-        }
+    activeQueueUnsub = coordinatorSocket.onEvent((ev) => {
+      if (ev.type !== "queue_matched" || !wallet.publicKey) return;
+      clearQueueListener();
+      const me = wallet.publicKey.toBase58();
+      const isCreator = ev.creator_wallet === me;
+      const oppShort = shortPubkey(isCreator ? ev.opponent_wallet : ev.creator_wallet);
+      kitchenAudio.playStaminaChime();
+
+      set({
+        inMatchmakingQueue: false,
+        queueStartedAtMs: null,
+        queueEntryId: null,
+        matchedOpponentShort: oppShort,
+        matchmakingPhase: isCreator ? "matched_creating" : "matched_waiting_creator",
+        sessionMode: "onchain",
+        onchainRoomId: ev.room_id,
+        onchainMatchPda: null,
+        chainStatusBanner: isCreator
+          ? `Opponent found (${oppShort})! Approve 1 signature to open match on Solana...`
+          : `Opponent found (${oppShort})! Waiting for creator to initialize the match PDA...`,
+      });
+
+      if (isCreator) {
+        const matchedWagerSol = ev.wager_lamports / LAMPORTS_PER_SOL;
+        const matchedPreset = ev.ruleset.preset === "classic" ? "classic" : "kitchen_chaos";
+        void get().createOnChainChallenge(
+          connection,
+          wallet,
+          matchedWagerSol,
+          matchedPreset,
+          ev.ruleset.board_width,
+          BigInt(ev.suggested_match_id),
+          ev.room_id,
+        );
+      } else {
+        coordinatorSocket.send({
+          type: "subscribe_room",
+          room_id: ev.room_id,
+          wallet: me,
+        });
       }
     });
 
     const sent = coordinatorSocket.send(
       {
         type: "join_queue",
-        wallet: wallet.publicKey.toBase58(),
-        display_name: wallet.publicKey.toBase58().slice(0, 6),
+        wallet: myWalletStr,
+        display_name: shortPubkey(myWalletStr),
         wager_lamports: wagerLamports,
         ruleset,
       },
       false,
     );
     if (!sent) {
-      unsub();
+      clearQueueListener();
+      set({
+        inMatchmakingQueue: false,
+        matchmakingPhase: "idle",
+        queueStartedAtMs: null,
+        chainStatusBanner: "Coordinator connection lost — retry or use Friend Invite Link.",
+      });
+      return;
     }
     set({
-      inMatchmakingQueue: sent,
-      chainStatusBanner: sent
-        ? "Searching for opponent with matching ruleset & wager..."
-        : "Coordinator connection lost — retry or use Friend Invite Link.",
+      inMatchmakingQueue: true,
+      matchmakingPhase: "searching",
+      chainStatusBanner:
+        "Searching live lobby for opponent (feel free to close Setup & practice while waiting)...",
     });
   },
 
+  acceptLobbyEntryOnChain: async (connection, wallet, entry) => {
+    if (!wallet.publicKey) {
+      set({ chainStatusBanner: "Connect your Solana Devnet wallet to join this lobby challenge!" });
+      return;
+    }
+    clearQueueListener();
+    const myWalletStr = wallet.publicKey.toBase58();
+    const connected = await coordinatorSocket.waitUntilConnected(2500);
+    if (!connected) {
+      set({ chainStatusBanner: "Coordinator disconnected — reconnecting, please retry!" });
+      return;
+    }
+
+    set({
+      inMatchmakingQueue: false,
+      queueStartedAtMs: null,
+      matchmakingPhase: "matched_waiting_creator",
+      matchedOpponentShort: entry.wallet_short,
+      chainStatusBanner: `Pairing with ${entry.wallet_short}...`,
+    });
+
+    activeQueueUnsub = coordinatorSocket.onEvent((ev) => {
+      if (ev.type === "error") {
+        clearQueueListener();
+        set({
+          matchmakingPhase: "idle",
+          matchedOpponentShort: null,
+          chainStatusBanner: ev.message,
+        });
+        return;
+      }
+      if (ev.type !== "queue_matched" || !wallet.publicKey) return;
+      clearQueueListener();
+      const me = wallet.publicKey.toBase58();
+      const isCreator = ev.creator_wallet === me;
+      const oppShort = shortPubkey(isCreator ? ev.opponent_wallet : ev.creator_wallet);
+      kitchenAudio.playStaminaChime();
+
+      set({
+        matchedOpponentShort: oppShort,
+        matchmakingPhase: isCreator ? "matched_creating" : "matched_waiting_creator",
+        sessionMode: "onchain",
+        onchainRoomId: ev.room_id,
+        onchainMatchPda: null,
+        chainStatusBanner: isCreator
+          ? `Paired with ${oppShort}! Approve 1 signature to open match...`
+          : `Paired with ${oppShort}! Waiting for creator to initialize match on Solana...`,
+      });
+
+      if (isCreator) {
+        const matchedWagerSol = ev.wager_lamports / LAMPORTS_PER_SOL;
+        const matchedPreset = ev.ruleset.preset === "classic" ? "classic" : "kitchen_chaos";
+        void get().createOnChainChallenge(
+          connection,
+          wallet,
+          matchedWagerSol,
+          matchedPreset,
+          ev.ruleset.board_width,
+          BigInt(ev.suggested_match_id),
+          ev.room_id,
+        );
+      } else {
+        coordinatorSocket.send({
+          type: "subscribe_room",
+          room_id: ev.room_id,
+          wallet: me,
+        });
+      }
+    });
+
+    coordinatorSocket.send(
+      {
+        type: "accept_queue_entry",
+        entry_id: entry.entry_id,
+        wallet: myWalletStr,
+        display_name: shortPubkey(myWalletStr),
+      },
+      false,
+    );
+  },
+
   leaveRandomQueue: (walletPk) => {
+    clearQueueListener();
     if (walletPk) {
       coordinatorSocket.send(
         {
@@ -1198,187 +1515,317 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         false,
       );
     }
-    set({ inMatchmakingQueue: false, chainStatusBanner: "Left matchmaking queue." });
+    set({
+      inMatchmakingQueue: false,
+      matchmakingPhase: "idle",
+      queueStartedAtMs: null,
+      queueEntryId: null,
+      matchedOpponentShort: null,
+      chainStatusBanner: "Left matchmaking queue.",
+    });
   },
 
   syncOnChainMatchAccount: async (connection, matchPdaStr, viewerWallet, hintTxSig) => {
-    const pk = new PublicKey(matchPdaStr);
-    const info = await connection.getAccountInfo(pk);
-    if (!info?.data) return;
-
-    const prevState = get();
-    const prevDecoded =
-      prevState.onchainMatchPda === matchPdaStr ? prevState.onchainDecoded : null;
-    const decoded = decodeMatchAccount(new Uint8Array(info.data));
-    let seat: 0 | 1 = prevState.localSeat;
-    if (viewerWallet) {
-      if (decoded.players[0].equals(viewerWallet)) seat = 0;
-      else if (decoded.players[1].equals(viewerWallet)) seat = 1;
+    if (syncRunning) {
+      pendingSyncReq = { connection, matchPdaStr, viewerWallet, hintTxSig };
+      return;
     }
+    syncRunning = true;
 
-    const role = computeRoleForSeat(decoded.engine, seat);
-    const targets = recomputeTargets(decoded.engine, decoded.ruleset, role, []);
-    const turnKey = `${matchPdaStr}:r${decoded.engine.round_number}:t${decoded.engine.round.turn_number}`;
+    try {
+      let currentReq: {
+        connection: Connection;
+        matchPdaStr: string;
+        viewerWallet?: PublicKey | null;
+        hintTxSig?: string;
+      } | null = { connection, matchPdaStr, viewerWallet, hintTxSig };
 
-    const turnAdvanced =
-      Boolean(prevDecoded) &&
-      (decoded.engine.round_number !== prevDecoded!.engine.round_number ||
-        decoded.engine.round.turn_number !== prevDecoded!.engine.round.turn_number ||
-        decoded.engine.outcome.result !== prevDecoded!.engine.outcome.result);
+      while (currentReq) {
+        const req = currentReq;
+        currentReq = null;
 
-    let replayEvents = null;
-    let resolvedSig = hintTxSig ?? prevState.lastConfirmedTxSig;
-    if (turnAdvanced) {
-      try {
-        let sigToInspect = hintTxSig;
-        if (!sigToInspect) {
-          const sigs = await connection.getSignaturesForAddress(pk, { limit: 3 }, "confirmed");
-          sigToInspect = sigs[0]?.signature;
+        const pk = new PublicKey(req.matchPdaStr);
+        const info = await req.connection.getAccountInfo(pk, "confirmed");
+        if (!info?.data) {
+          if (pendingSyncReq) {
+            currentReq = pendingSyncReq;
+            pendingSyncReq = null;
+          }
+          continue;
         }
-        if (sigToInspect) {
-          resolvedSig = sigToInspect;
-          const txInfo = await connection.getTransaction(sigToInspect, {
-            commitment: "confirmed",
-            maxSupportedTransactionVersion: 0,
-          });
-          const decodedEv = await decodeTurnResolvedEventFromLogs(txInfo?.meta?.logMessages);
-          if (decodedEv && decodedEv.replayEvents.length > 0) {
-            replayEvents = decodedEv.replayEvents;
+
+        const prevState = get();
+        const prevDecoded =
+          prevState.onchainMatchPda === req.matchPdaStr ? prevState.onchainDecoded : null;
+        const decoded = decodeMatchAccount(new Uint8Array(info.data));
+        let seat: 0 | 1 = prevState.localSeat;
+        if (req.viewerWallet) {
+          if (decoded.players[0].equals(req.viewerWallet)) seat = 0;
+          else if (decoded.players[1].equals(req.viewerWallet)) seat = 1;
+        }
+
+        const role = computeRoleForSeat(decoded.engine, seat);
+        const turnKey = `${req.matchPdaStr}:r${decoded.engine.round_number}:t${decoded.engine.round.turn_number}`;
+
+        const turnAdvanced =
+          Boolean(prevDecoded) &&
+          (decoded.engine.round_number !== prevDecoded!.engine.round_number ||
+            decoded.engine.round.turn_number !== prevDecoded!.engine.round.turn_number ||
+            decoded.engine.outcome.result !== prevDecoded!.engine.outcome.result);
+
+        // Preserve legalTargets matching the user's current queuedSteps when turn hasn't advanced!
+        const effectiveSteps = turnAdvanced ? [] : prevState.queuedSteps;
+        const effectiveAbility = turnAdvanced ? null : prevState.queuedAbility;
+        const targets = recomputeTargets(
+          decoded.engine,
+          decoded.ruleset,
+          role,
+          effectiveSteps,
+          effectiveAbility,
+        );
+
+        let replayEvents: ReplayEvent[] | null = null;
+        let resolvedSig = req.hintTxSig ?? prevState.lastConfirmedTxSig;
+        const replayDedupKey = `${req.matchPdaStr}:r${decoded.engine.round_number}:t${decoded.engine.round.turn_number}:${decoded.engine.outcome.result}`;
+        const canAnimateThisAdvance =
+          turnAdvanced && prevState.lastAnimatedTurnKey !== replayDedupKey;
+
+        if (canAnimateThisAdvance) {
+          try {
+            let sigToInspect = req.hintTxSig;
+            if (!sigToInspect) {
+              const sigs = await req.connection.getSignaturesForAddress(
+                pk,
+                { limit: 3 },
+                "confirmed",
+              );
+              sigToInspect = sigs[0]?.signature;
+            }
+            if (sigToInspect) {
+              resolvedSig = sigToInspect;
+              // Retry briefly for Devnet RPC indexing lag right after confirmation
+              for (let attempt = 0; attempt < 3; attempt++) {
+                const txInfo = await req.connection.getTransaction(sigToInspect, {
+                  commitment: "confirmed",
+                  maxSupportedTransactionVersion: 0,
+                });
+                const decodedEv = await decodeTurnResolvedEventFromLogs(
+                  txInfo?.meta?.logMessages,
+                );
+                if (decodedEv && decodedEv.replayEvents.length > 0) {
+                  replayEvents = decodedEv.replayEvents;
+                  break;
+                }
+                if (attempt < 2) {
+                  await new Promise((r) => setTimeout(r, 350));
+                }
+              }
+            }
+          } catch {
+            // Fallback to instant state sync if RPC log fetch is unavailable
           }
         }
-      } catch {
-        // Fallback to instant state sync if RPC log fetch is unavailable
+
+        let nextBanner = prevState.chainStatusBanner;
+        if (decoded.lifecycle === "settled") {
+          nextBanner =
+            decoded.engine.outcome.result === "draw"
+              ? "Match settled in a draw — stakes refunded equally with 0% fee!"
+              : decoded.engine.outcome.result === "winner" &&
+                  decoded.engine.outcome.winning_seat === seat
+                ? "Victory! On-chain pot settled automatically to your wallet!"
+                : "Match settled on-chain! View full summary & Solscan transaction.";
+          if (req.viewerWallet) {
+            void get().refreshWalletBalance(req.connection, req.viewerWallet);
+          }
+        } else if (decoded.lifecycle === "cancelled") {
+          nextBanner = "Challenge cancelled — stake refunded with zero fee.";
+        } else if (decoded.lifecycle === "closed_by_timeout") {
+          nextBanner = "Match closed by deadline recovery — funds settled on-chain.";
+        } else if (decoded.lifecycle === "active" && decoded.phase === "awaiting_locks") {
+          if (prevDecoded?.lifecycle === "waiting_for_opponent") {
+            nextBanner = `Opponent joined! Round 1 live — you are the ${role.toUpperCase()}!`;
+          } else if (turnAdvanced) {
+            nextBanner =
+              decoded.engine.round_number === 2 && decoded.engine.round.turn_number === 1
+                ? `Round 2 — Roles swapped! You are now the ${role.toUpperCase()}!`
+                : `Turn ${decoded.engine.round.turn_number} live! Plot your hidden move.`;
+          } else if (decoded.hasCommitted[seat] && !decoded.hasCommitted[seat === 0 ? 1 : 0]) {
+            nextBanner = "Your move is locked on-chain! Waiting for opponent's lock...";
+          } else if (!decoded.hasCommitted[seat] && decoded.hasCommitted[seat === 0 ? 1 : 0]) {
+            nextBanner = "Opponent locked on-chain! Plot & lock your move.";
+          }
+        } else if (decoded.lifecycle === "active" && decoded.phase === "awaiting_reveals") {
+          nextBanner = decoded.revealedPlans[seat]
+            ? "Your move is revealed! Waiting for opponent to reveal..."
+            : "Both locks confirmed on-chain! Auto-revealing via Session Key...";
+        }
+
+        const keepLockKey =
+          decoded.lifecycle === "active" &&
+          decoded.phase === "awaiting_locks" &&
+          prevState.localLockSubmittedKey === turnKey
+            ? prevState.localLockSubmittedKey
+            : null;
+        const keepRevealKey =
+          decoded.lifecycle === "active" &&
+          decoded.phase === "awaiting_reveals" &&
+          prevState.localRevealSubmittedKey === turnKey
+            ? prevState.localRevealSubmittedKey
+            : null;
+
+        if (replayEvents && prevState.matchState && !prevState.isAnimatingReplay) {
+          set({
+            sessionMode: "onchain",
+            onchainMatchPda: req.matchPdaStr,
+            onchainDecoded: decoded,
+            localSeat: seat,
+            ruleset: decoded.ruleset,
+            equippedOutfit: decoded.equippedOutfits[seat],
+            opponentOutfit: decoded.equippedOutfits[seat === 0 ? 1 : 0],
+            localLockSubmittedKey: null,
+            localRevealSubmittedKey: null,
+            lastConfirmedTxSig: resolvedSig,
+            lastAnimatedTurnKey: replayDedupKey,
+            matchmakingPhase: "idle",
+            chainStatusBanner: nextBanner,
+            peerIntentStatus: null,
+            isAnimatingReplay: true,
+            pendingReplay: {
+              id: replaySeq++,
+              events: replayEvents,
+              afterMatchState: decoded.engine,
+            },
+          });
+        } else {
+          set({
+            sessionMode: "onchain",
+            onchainMatchPda: req.matchPdaStr,
+            onchainDecoded: decoded,
+            localSeat: seat,
+            ruleset: decoded.ruleset,
+            matchState: decoded.engine,
+            equippedOutfit: decoded.equippedOutfits[seat],
+            opponentOutfit: decoded.equippedOutfits[seat === 0 ? 1 : 0],
+            legalTargets: targets,
+            localLockSubmittedKey: keepLockKey,
+            localRevealSubmittedKey: keepRevealKey,
+            lastConfirmedTxSig: resolvedSig,
+            lastAnimatedTurnKey: turnAdvanced ? replayDedupKey : prevState.lastAnimatedTurnKey,
+            matchmakingPhase:
+              decoded.lifecycle === "active" ? "idle" : prevState.matchmakingPhase,
+            chainStatusBanner: nextBanner,
+            peerIntentStatus: turnAdvanced ? null : prevState.peerIntentStatus,
+            queuedSteps: effectiveSteps,
+            queuedAbility: effectiveAbility,
+          });
+        }
+
+        // Auto-submit reveal once per turn when both commitments are locked on-chain!
+        if (
+          decoded.lifecycle === "active" &&
+          decoded.phase === "awaiting_reveals" &&
+          !decoded.revealedPlans[seat] &&
+          req.viewerWallet &&
+          get().localRevealSubmittedKey !== turnKey
+        ) {
+          const saved = await loadCommitSecret(
+            req.matchPdaStr,
+            decoded.engine.round_number,
+            decoded.engine.round.turn_number,
+            seat,
+          );
+          if (saved) {
+            const sessionKp = await getOrCreateMatchSessionKey(
+              req.viewerWallet.toBase58(),
+              req.matchPdaStr,
+            );
+            const roomId = get().onchainRoomId || req.matchPdaStr;
+            const coordReady = await coordinatorSocket.waitUntilReady(600);
+            const sentWs =
+              coordReady &&
+              coordinatorSocket.send(
+                {
+                  type: "submit_reveal_intent",
+                  room_id: roomId,
+                  round_number: saved.roundNumber,
+                  turn_number: saved.turnNumber,
+                  seat,
+                  session_signer: sessionKp.publicKey.toBase58(),
+                  plan: saved.plan,
+                  salt_hex: saved.saltHex,
+                },
+                false,
+              );
+
+            if (sentWs) {
+              set({ localRevealSubmittedKey: turnKey });
+            } else {
+              set({
+                chainStatusBanner:
+                  "Coordinator offline — click 'Reveal Move (Wallet)' to reveal directly on Solana!",
+              });
+            }
+          }
+        }
+
+        if (pendingSyncReq) {
+          currentReq = pendingSyncReq;
+          pendingSyncReq = null;
+        }
       }
+    } finally {
+      syncRunning = false;
     }
+  },
 
-    let nextBanner = prevState.chainStatusBanner;
-    if (decoded.lifecycle === "settled") {
-      nextBanner =
-        decoded.engine.outcome.result === "draw"
-          ? "Match settled in a draw — stakes refunded equally with 0% fee!"
-          : decoded.engine.outcome.result === "winner" &&
-              decoded.engine.outcome.winning_seat === seat
-            ? "Victory! On-chain pot settled automatically to your wallet!"
-            : "Match settled on-chain! View full summary & Solscan transaction.";
-    } else if (decoded.lifecycle === "cancelled") {
-      nextBanner = "Challenge cancelled — stake refunded with zero fee.";
-    } else if (decoded.lifecycle === "closed_by_timeout") {
-      nextBanner = "Match closed by deadline recovery — funds settled on-chain.";
-    } else if (decoded.lifecycle === "active" && decoded.phase === "awaiting_locks") {
-      if (turnAdvanced) {
-        nextBanner =
-          decoded.engine.round_number === 2 && decoded.engine.round.turn_number === 1
-            ? `Round 2 — Roles swapped! You are now the ${role.toUpperCase()}!`
-            : `Turn ${decoded.engine.round.turn_number} live! Plot your hidden move.`;
-      } else if (decoded.hasCommitted[seat] && !decoded.hasCommitted[seat === 0 ? 1 : 0]) {
-        nextBanner = "Your move is locked on-chain! Waiting for opponent's lock...";
-      }
-    } else if (decoded.lifecycle === "active" && decoded.phase === "awaiting_reveals") {
-      nextBanner = decoded.revealedPlans[seat]
-        ? "Your move is revealed! Waiting for opponent to reveal..."
-        : "Both locks confirmed on-chain! Revealing move...";
-    }
-
-    const keepLockKey =
-      decoded.lifecycle === "active" &&
-      decoded.phase === "awaiting_locks" &&
-      prevState.localLockSubmittedKey === turnKey
-        ? prevState.localLockSubmittedKey
-        : null;
-    const keepRevealKey =
-      decoded.lifecycle === "active" &&
-      decoded.phase === "awaiting_reveals" &&
-      prevState.localRevealSubmittedKey === turnKey
-        ? prevState.localRevealSubmittedKey
-        : null;
-
-    if (replayEvents && prevState.matchState && !prevState.isAnimatingReplay) {
-      set({
-        sessionMode: "onchain",
-        onchainMatchPda: matchPdaStr,
-        onchainDecoded: decoded,
-        localSeat: seat,
-        ruleset: decoded.ruleset,
-        equippedOutfit: decoded.equippedOutfits[seat],
-        opponentOutfit: decoded.equippedOutfits[seat === 0 ? 1 : 0],
-        localLockSubmittedKey: null,
-        localRevealSubmittedKey: null,
-        lastConfirmedTxSig: resolvedSig,
-        chainStatusBanner: nextBanner,
-        isAnimatingReplay: true,
-        pendingReplay: {
-          id: replaySeq++,
-          events: replayEvents,
-          afterMatchState: decoded.engine,
-        },
-      });
-    } else {
-      set({
-        sessionMode: "onchain",
-        onchainMatchPda: matchPdaStr,
-        onchainDecoded: decoded,
-        localSeat: seat,
-        ruleset: decoded.ruleset,
-        matchState: decoded.engine,
-        equippedOutfit: decoded.equippedOutfits[seat],
-        opponentOutfit: decoded.equippedOutfits[seat === 0 ? 1 : 0],
-        legalTargets: targets,
-        localLockSubmittedKey: keepLockKey,
-        localRevealSubmittedKey: keepRevealKey,
-        lastConfirmedTxSig: resolvedSig,
-        chainStatusBanner: nextBanner,
-        queuedSteps: turnAdvanced ? [] : prevState.queuedSteps,
-        queuedAbility: turnAdvanced ? null : prevState.queuedAbility,
-      });
-    }
-
-    // If both commitments are locked on-chain (`awaiting_reveals`) and our local reveal secret
-    // is stored in IndexedDB, auto-submit our reveal once per turn!
+  lockTurnFallbackOnChain: async (connection, wallet) => {
+    const state = get();
+    if (!wallet.publicKey || !state.onchainMatchPda || !state.onchainDecoded) return;
+    const decoded = state.onchainDecoded;
+    const seat = state.localSeat;
     if (
-      decoded.lifecycle === "active" &&
-      decoded.phase === "awaiting_reveals" &&
-      !decoded.revealedPlans[seat] &&
-      viewerWallet &&
-      get().localRevealSubmittedKey !== turnKey
+      decoded.lifecycle !== "active" ||
+      decoded.phase !== "awaiting_locks" ||
+      decoded.hasCommitted[seat]
     ) {
+      return;
+    }
+
+    set({
+      isBusyTx: true,
+      chainStatusBanner: "Submitting your saved lock directly to Solana...",
+    });
+    try {
       const saved = await loadCommitSecret(
-        matchPdaStr,
+        state.onchainMatchPda,
         decoded.engine.round_number,
         decoded.engine.round.turn_number,
         seat,
       );
-      if (saved) {
-        const sessionKp = await getOrCreateMatchSessionKey(
-          viewerWallet.toBase58(),
-          matchPdaStr,
-        );
-        const roomId = get().onchainRoomId || matchPdaStr;
-        const coordReady = await coordinatorSocket.waitUntilReady(600);
-        const sentWs =
-          coordReady &&
-          coordinatorSocket.send(
-            {
-              type: "submit_reveal_intent",
-              room_id: roomId,
-              round_number: saved.roundNumber,
-              turn_number: saved.turnNumber,
-              seat,
-              session_signer: sessionKp.publicKey.toBase58(),
-              plan: saved.plan,
-              salt_hex: saved.saltHex,
-            },
-            false,
-          );
-
-        if (sentWs) {
-          set({ localRevealSubmittedKey: turnKey });
-        } else {
-          set({
-            chainStatusBanner:
-              "Coordinator offline — click 'Reveal Move (Wallet)' to reveal directly on Solana!",
-          });
-        }
+      if (!saved) {
+        throw new Error("No saved move commitment found for this turn.");
       }
+      const matchPda = new PublicKey(state.onchainMatchPda);
+      const lockIx = await buildLockTurnIx({
+        signer: wallet.publicKey,
+        matchPda,
+        seat,
+        commitment: hexToBytes(saved.commitmentHex),
+      });
+      const sig = await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(lockIx));
+      set({ lastConfirmedTxSig: sig });
+      await get().syncOnChainMatchAccount(connection, state.onchainMatchPda, wallet.publicKey);
+      set({
+        chainStatusBanner:
+          "Move locked directly on Solana! If opponent stalls past deadline, you can claim forfeit.",
+      });
+    } catch (err) {
+      set({
+        chainStatusBanner: `Direct wallet lock failed: ${friendlySolanaError(err)}`,
+      });
+    } finally {
+      set({ isBusyTx: false });
     }
   },
 
@@ -1413,8 +1860,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         plan: saved.plan,
         salt: hexToBytes(saved.saltHex),
       });
-      const sig = await wallet.sendTransaction(new Transaction().add(ix), connection);
-      await connection.confirmTransaction(sig, "confirmed");
+      const sig = await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(ix));
       set({ lastConfirmedTxSig: sig });
       await get().syncOnChainMatchAccount(
         connection,
@@ -1424,7 +1870,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       );
     } catch (err) {
       set({
-        chainStatusBanner: `Wallet reveal failed: ${err instanceof Error ? err.message : String(err)}`,
+        chainStatusBanner: `Wallet reveal failed: ${friendlySolanaError(err)}`,
       });
     } finally {
       set({ isBusyTx: false });
@@ -1440,13 +1886,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         creator: wallet.publicKey,
         matchPda: new PublicKey(state.onchainMatchPda),
       });
-      const sig = await wallet.sendTransaction(new Transaction().add(ix), connection);
-      await connection.confirmTransaction(sig, "confirmed");
+      const sig = await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(ix));
+      set({ lastConfirmedTxSig: sig });
+      void get().refreshWalletBalance(connection, wallet.publicKey);
       await get().syncOnChainMatchAccount(connection, state.onchainMatchPda, wallet.publicKey);
       set({ chainStatusBanner: "Challenge cancelled — stake refunded with zero fee." });
     } catch (err) {
       set({
-        chainStatusBanner: `Cancel failed: ${err instanceof Error ? err.message : String(err)}`,
+        chainStatusBanner: `Cancel failed: ${friendlySolanaError(err)}`,
       });
     } finally {
       set({ isBusyTx: false });
@@ -1462,18 +1909,18 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         caller: wallet.publicKey,
         matchPda: new PublicKey(state.onchainMatchPda),
         creatorWallet: state.onchainDecoded.players[0],
-        opponentWallet:
-          state.onchainDecoded.players[1].equals(PublicKey.default)
-            ? state.onchainDecoded.players[0]
-            : state.onchainDecoded.players[1],
+        opponentWallet: state.onchainDecoded.players[1].equals(PublicKey.default)
+          ? state.onchainDecoded.players[0]
+          : state.onchainDecoded.players[1],
       });
-      const sig = await wallet.sendTransaction(new Transaction().add(ix), connection);
-      await connection.confirmTransaction(sig, "confirmed");
+      const sig = await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(ix));
+      set({ lastConfirmedTxSig: sig });
+      void get().refreshWalletBalance(connection, wallet.publicKey);
       await get().syncOnChainMatchAccount(connection, state.onchainMatchPda, wallet.publicKey);
       set({ chainStatusBanner: "Timeout closure confirmed — funds settled under deadline rules!" });
     } catch (err) {
       set({
-        chainStatusBanner: `Timeout claim failed: ${err instanceof Error ? err.message : String(err)}`,
+        chainStatusBanner: `Timeout claim failed: ${friendlySolanaError(err)}`,
       });
     } finally {
       set({ isBusyTx: false });

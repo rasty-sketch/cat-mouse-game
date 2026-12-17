@@ -14,9 +14,10 @@ const DEFAULT_RPC_URL =
 function RootProviders() {
   // Wallet Standard auto-detects Phantom, Backpack, Solflare, etc. with zero legacy bundle bloat.
   const wallets = useMemo<Adapter[]>(() => [], []);
+  const connectionConfig = useMemo(() => ({ commitment: "confirmed" as const }), []);
 
   return (
-    <ConnectionProvider endpoint={DEFAULT_RPC_URL}>
+    <ConnectionProvider endpoint={DEFAULT_RPC_URL} config={connectionConfig}>
       <WalletProvider wallets={wallets} autoConnect>
         <App />
       </WalletProvider>

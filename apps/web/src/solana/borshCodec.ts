@@ -321,6 +321,7 @@ export interface DecodedMatchAccount {
   wagerLamports: bigint;
   feeBpsSnapshot: number;
   treasurySnapshot: PublicKey;
+  turnTimeoutSecs: number;
   joinDeadline: number;
   turnDeadline: number;
   commits: [Uint8Array, Uint8Array];
@@ -381,7 +382,7 @@ export function decodeMatchAccount(data: Uint8Array): DecodedMatchAccount {
   const wagerLamports = r.u64();
   const feeBpsSnapshot = r.u16();
   const treasurySnapshot = r.pubkey();
-  r.u32();
+  const turnTimeoutSecs = r.u32();
   const joinDeadline = Number(r.i64());
   const turnDeadline = Number(r.i64());
   const commits: [Uint8Array, Uint8Array] = [r.bytes(32), r.bytes(32)];
@@ -495,6 +496,7 @@ export function decodeMatchAccount(data: Uint8Array): DecodedMatchAccount {
     wagerLamports,
     feeBpsSnapshot,
     treasurySnapshot,
+    turnTimeoutSecs,
     joinDeadline,
     turnDeadline,
     commits,
@@ -1014,4 +1016,32 @@ export async function verifyRelayedBatchTxForSeatOne(params: {
       throw new Error("SECURITY BLOCK: Seat 0 altered Seat 1's revealed plan or salt!");
     }
   }
+}
+
+/**
+ * Accepts EITHER a raw Solana Match PDA or a full shared invite URL (`?match=<pda>&room=<id>`).
+ */
+export function parseMatchInviteInput(raw: string): { matchPda: string; roomId: string | null } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error("Enter a Match PDA or paste a friend invite link.");
+  }
+  try {
+    if (trimmed.includes("://") || trimmed.includes("match=")) {
+      const parsedUrl = trimmed.includes("://")
+        ? new URL(trimmed)
+        : new URL(trimmed.startsWith("?") ? `https://example.invalid/${trimmed}` : `https://example.invalid/?${trimmed}`);
+      const matchParam = parsedUrl.searchParams.get("match")?.trim();
+      const roomParam = parsedUrl.searchParams.get("room")?.trim() || null;
+      if (matchParam) {
+        // Validate as base58 PublicKey
+        const pk = new PublicKey(matchParam);
+        return { matchPda: pk.toBase58(), roomId: roomParam };
+      }
+    }
+  } catch {
+    // Fall through to raw pubkey validation below
+  }
+  const pk = new PublicKey(trimmed);
+  return { matchPda: pk.toBase58(), roomId: null };
 }

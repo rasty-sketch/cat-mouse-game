@@ -19,7 +19,7 @@ solana-message = "3.0.1"
 solana-pubkey = "3.0.0"
 solana-signer = "3.0.0"
 solana-transaction = { version = "3.0.2", features = ["bincode"] }
-tokio = { version = "1.44.2", features = ["macros", "rt-multi-thread", "sync", "net"] }
+tokio = { version = "1.44.2", features = ["macros", "rt-multi-thread", "sync", "net", "time"] }
 tower-http = { version = "0.6.2", features = ["cors"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }

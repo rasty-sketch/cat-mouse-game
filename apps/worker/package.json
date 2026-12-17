@@ -1,0 +1,19 @@
+{
+  "name": "worker",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "build": "esbuild src/index.ts --bundle --minify --format=esm --platform=neutral --target=es2022 --external:cloudflare:workers --outfile=dist/worker.js && esbuild src/cosigner.ts --bundle --format=esm --platform=neutral --target=es2022 --outfile=dist/cosigner.js",
+    "test": "node --test src/cosigner.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12",
+    "typescript": "^5.7.3",
+    "wrangler": "4.173.1"
+  }
+}

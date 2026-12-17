@@ -3,6 +3,11 @@ target/
 node_modules/
 **/node_modules/
 apps/web/dist/
+apps/worker/dist/
+.wrangler/
+**/.wrangler/
+.dev.vars
+**/.dev.vars
 *.tsbuildinfo
 .anchor/
 **/.anchor/

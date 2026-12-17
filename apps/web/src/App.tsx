@@ -23,6 +23,13 @@ function formatCountdown(secondsRemaining: number): string {
   return mins > 0 ? `${mins}m ${String(secs).padStart(2, "0")}s` : `${secs}s`;
 }
 
+function formatElapsed(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
 function formatWagerSol(lamports: bigint): string {
   if (lamports === 0n) return "0 SOL (Friendly)";
   const sol = Number(lamports) / LAMPORTS_PER_SOL;
@@ -44,6 +51,8 @@ export function App() {
   const [summaryDismissedForKey, setSummaryDismissedForKey] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const [inviteCopyFeedback, setInviteCopyFeedback] = useState<string>("");
+  const copyTimerRef = useRef<number | null>(null);
 
   const wasmReady = useGameStore((s) => s.wasmReady);
   const sessionMode = useGameStore((s) => s.sessionMode);
@@ -64,9 +73,19 @@ export function App() {
   const pendingReplay = useGameStore((s) => s.pendingReplay);
   const onchainDecoded = useGameStore((s) => s.onchainDecoded);
   const onchainMatchPda = useGameStore((s) => s.onchainMatchPda);
+  const onchainRoomId = useGameStore((s) => s.onchainRoomId);
   const localLockSubmittedKey = useGameStore((s) => s.localLockSubmittedKey);
   const lastConfirmedTxSig = useGameStore((s) => s.lastConfirmedTxSig);
   const isBusyTx = useGameStore((s) => s.isBusyTx);
+  const coordinatorConnected = useGameStore((s) => s.coordinatorConnected);
+  const coordinatorCosignEnabled = useGameStore((s) => s.coordinatorCosignEnabled);
+  const onlineCount = useGameStore((s) => s.onlineCount);
+  const lobbyWaiting = useGameStore((s) => s.lobbyWaiting);
+  const inMatchmakingQueue = useGameStore((s) => s.inMatchmakingQueue);
+  const queueStartedAtMs = useGameStore((s) => s.queueStartedAtMs);
+  const matchmakingPhase = useGameStore((s) => s.matchmakingPhase);
+  const matchedOpponentShort = useGameStore((s) => s.matchedOpponentShort);
+  const walletBalanceSol = useGameStore((s) => s.walletBalanceSol);
 
   const bootEngine = useGameStore((s) => s.bootEngine);
   const queueDirection = useGameStore((s) => s.queueDirection);
@@ -79,9 +98,11 @@ export function App() {
   const startPracticeMatch = useGameStore((s) => s.startPracticeMatch);
   const refreshClaimedOutfit = useGameStore((s) => s.refreshClaimedOutfit);
   const syncOnChainMatchAccount = useGameStore((s) => s.syncOnChainMatchAccount);
+  const lockTurnFallbackOnChain = useGameStore((s) => s.lockTurnFallbackOnChain);
   const revealTurnFallbackOnChain = useGameStore((s) => s.revealTurnFallbackOnChain);
   const cancelUnmatchedOnChain = useGameStore((s) => s.cancelUnmatchedOnChain);
   const claimTimeoutOnChain = useGameStore((s) => s.claimTimeoutOnChain);
+  const leaveRandomQueue = useGameStore((s) => s.leaveRandomQueue);
 
   useEffect(() => {
     void bootEngine();
@@ -94,20 +115,20 @@ export function App() {
     }
   }, [connection, onchainMatchPda, syncOnChainMatchAccount, wallet.publicKey]);
 
+  // Refresh claimed NFT & Devnet SOL balance on wallet change (and clear stale state on disconnect/switch!)
   useEffect(() => {
-    if (wallet.publicKey) {
-      void refreshClaimedOutfit(connection, wallet.publicKey);
-    }
+    void refreshClaimedOutfit(connection, wallet.publicKey ?? null);
   }, [connection, refreshClaimedOutfit, wallet.publicKey]);
 
-  // Live 1s clock for on-chain join & turn deadline countdowns
+  // Live 1s clock for on-chain join/turn deadlines & matchmaking search timer
   useEffect(() => {
-    if (sessionMode !== "onchain") return;
+    if (sessionMode !== "onchain" && !inMatchmakingQueue) return;
+    setNowSec(Math.floor(Date.now() / 1000));
     const id = window.setInterval(() => {
       setNowSec(Math.floor(Date.now() / 1000));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [sessionMode]);
+  }, [sessionMode, inMatchmakingQueue]);
 
   // Mount HiDPI 2D Kitchen Tabletop Stage synchronously
   useEffect(() => {
@@ -210,20 +231,44 @@ export function App() {
     toolMode,
   ]);
 
+  // Refs prevent cosmetic outfit updates from re-running an active replay animation!
+  const replayMetaRef = useRef({ localSeat, equippedOutfit, opponentOutfit, sessionMode });
+  replayMetaRef.current = { localSeat, equippedOutfit, opponentOutfit, sessionMode };
+
   // Run animated replay sequence when a turn resolves!
   useEffect(() => {
     const stage = stageInstanceRef.current;
     if (!pendingReplay || !stage || !ruleset) return;
 
     const afterState = pendingReplay.afterMatchState;
+    const meta = replayMetaRef.current;
+    const nextSeat = meta.sessionMode === "pass_and_play" ? 0 : meta.localSeat;
     const nextRole =
       afterState.round_number === 1
-        ? activeSeat === 0
+        ? nextSeat === 0
           ? "cat"
           : "mouse"
-        : activeSeat === 0
+        : nextSeat === 0
           ? "mouse"
           : "cat";
+
+    // Compute post-replay outfits from afterState.round_number so Round 1 -> Round 2 never flickers!
+    const nextCatOutfit =
+      afterState.round_number === 1
+        ? meta.localSeat === 0
+          ? meta.equippedOutfit
+          : meta.opponentOutfit
+        : meta.localSeat === 1
+          ? meta.equippedOutfit
+          : meta.opponentOutfit;
+    const nextMouseOutfit =
+      afterState.round_number === 1
+        ? meta.localSeat === 1
+          ? meta.equippedOutfit
+          : meta.opponentOutfit
+        : meta.localSeat === 0
+          ? meta.equippedOutfit
+          : meta.opponentOutfit;
 
     const afterSnap: StageSceneSnapshot = {
       round: afterState.round,
@@ -233,29 +278,53 @@ export function App() {
       queuedSteps: [],
       queuedAbility: null,
       legalTargets: null,
-      catOutfit,
-      mouseOutfit,
+      catOutfit: nextCatOutfit,
+      mouseOutfit: nextMouseOutfit,
       interactive: afterState.outcome.result === "in_progress",
     };
 
     void stage.playTurnReplay(pendingReplay.events, afterSnap).then(() => {
       finishReplayPlayback();
     });
-  }, [
-    activeSeat,
-    catOutfit,
-    finishReplayPlayback,
-    mouseOutfit,
-    pendingReplay,
-    ruleset,
-  ]);
+  }, [finishReplayPlayback, pendingReplay, ruleset]);
 
   const anyModalOpen = showSetup || showWardrobe || showWalletModal || showRules;
 
-  // Crisp WASD / Arrow / Space / Backspace / Enter keyboard controls!
+  // Esc dismisses open modals or cancels active ability targeting mode; WASD/Arrows plot moves
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (showWalletModal) {
+          setShowWalletModal(false);
+          return;
+        }
+        if (showWardrobe) {
+          setShowWardrobe(false);
+          return;
+        }
+        if (showRules) {
+          setShowRules(false);
+          return;
+        }
+        if (showSetup) {
+          setShowSetup(false);
+          return;
+        }
+        if (toolMode !== "move") {
+          setToolMode("move");
+          return;
+        }
+      }
+
       if (anyModalOpen || !canInteract) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+      ) {
+        return;
+      }
+
       if (e.key === "ArrowUp" || e.key === "w" || e.key === "W") {
         e.preventDefault();
         queueDirection("up");
@@ -318,11 +387,17 @@ export function App() {
     queueDirection,
     queueStay,
     ruleset?.mouse_diagonal_movement,
+    setToolMode,
+    showRules,
+    showSetup,
+    showWalletModal,
+    showWardrobe,
+    toolMode,
     undoLastStep,
     wallet,
   ]);
 
-  const bannerText = peerIntentStatus || chainStatusBanner || plannerMessage;
+  const bannerText = plannerMessage || peerIntentStatus || chainStatusBanner;
   const roundNum = matchState?.round_number ?? 1;
   const turnNum = matchState?.round.turn_number ?? 1;
   const maxTurns = ruleset?.max_turns ?? 12;
@@ -355,8 +430,9 @@ export function App() {
   const summaryKey = isFinished
     ? `${sessionMode}:${onchainMatchPda ?? "local"}:${onchainDecoded?.lifecycle ?? "done"}:${matchState?.cat_scores_by_seat.join("-") ?? ""}`
     : null;
-  const showSummary =
-    Boolean(isFinished && matchState && !isAnimatingReplay && summaryKey && summaryDismissedForKey !== summaryKey);
+  const showSummary = Boolean(
+    isFinished && matchState && !isAnimatingReplay && summaryKey && summaryDismissedForKey !== summaryKey,
+  );
 
   const activeDeadline =
     sessionMode === "onchain" && onchainDecoded
@@ -367,12 +443,23 @@ export function App() {
           : null
       : null;
   const deadlineSecsLeft = activeDeadline !== null ? activeDeadline - nowSec : null;
+  // 2s grace buffer prevents premature clicks from failing due to Solana Devnet clock skew
   const canClaimTimeoutNow =
     sessionMode === "onchain" &&
     isLocalParticipant &&
     activeDeadline !== null &&
     deadlineSecsLeft !== null &&
-    deadlineSecsLeft < 0;
+    deadlineSecsLeft <= -2;
+
+  // Escape hatch: if you locked off-chain via Coordinator, opponent is stalling, or fee-payer went dry
+  const canDirectLockFallback =
+    sessionMode === "onchain" &&
+    isLocalParticipant &&
+    onchainDecoded?.lifecycle === "active" &&
+    onchainDecoded?.phase === "awaiting_locks" &&
+    !onchainDecoded.hasCommitted[localSeat] &&
+    localLockSubmittedKey === currentTurnKey &&
+    (!coordinatorCosignEnabled || (deadlineSecsLeft !== null && deadlineSecsLeft <= 25));
 
   const canRevealFallback =
     sessionMode === "onchain" &&
@@ -380,6 +467,31 @@ export function App() {
     onchainDecoded?.lifecycle === "active" &&
     onchainDecoded?.phase === "awaiting_reveals" &&
     !onchainDecoded.revealedPlans[localSeat];
+
+  const otherWaitingCount = lobbyWaiting.filter(
+    (entry) =>
+      !wallet.publicKey ||
+      !wallet.publicKey.toBase58().startsWith(entry.wallet_short.slice(0, 4)),
+  ).length;
+
+  const handleCopyInviteLink = async () => {
+    if (!onchainMatchPda) return;
+    const room = onchainRoomId || onchainMatchPda;
+    const url = `${window.location.origin}${window.location.pathname}?match=${onchainMatchPda}&room=${room}`;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setInviteCopyFeedback("Copied!");
+    } catch {
+      setInviteCopyFeedback("Copy failed");
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setInviteCopyFeedback("");
+      copyTimerRef.current = null;
+    }, 2200);
+  };
 
   const handleRematch = () => {
     setSummaryDismissedForKey(summaryKey);
@@ -393,6 +505,12 @@ export function App() {
       );
     }
   };
+
+  const walletLabel = wallet.publicKey
+    ? `${wallet.publicKey.toBase58().slice(0, 4)}..${wallet.publicKey.toBase58().slice(-4)}${
+        walletBalanceSol !== null ? ` (${walletBalanceSol.toFixed(2)}◎)` : ""
+      }`
+    : "Connect Wallet";
 
   return (
     <div className="tabletop-shell">
@@ -418,11 +536,19 @@ export function App() {
               className="wood-chip-btn accent-amber"
               onClick={() => setShowSetup(true)}
             >
+              {coordinatorConnected && (
+                <span className="live-dot" aria-hidden="true" />
+              )}
               {sessionMode === "practice_ai"
-                ? `Vs Bot (${ruleset?.board_width ?? 7}×${ruleset?.board_height ?? 7})`
+                ? `Play Online / Mode`
                 : sessionMode === "pass_and_play"
                   ? "2P Hotseat"
-                  : "On-Chain Solana"}{" "}
+                  : "On-Chain Devnet"}
+              {coordinatorConnected && otherWaitingCount > 0
+                ? ` (${otherWaitingCount} waiting!)`
+                : coordinatorConnected && onlineCount > 0
+                  ? ` (${onlineCount} online)`
+                  : ""}{" "}
               ▾
             </button>
             <button
@@ -444,9 +570,7 @@ export function App() {
               className="wood-chip-btn accent-sage"
               onClick={() => setShowWalletModal(true)}
             >
-              {wallet.publicKey
-                ? `${wallet.publicKey.toBase58().slice(0, 4)}..${wallet.publicKey.toBase58().slice(-4)}`
-                : "Connect Wallet"}
+              {walletLabel}
             </button>
             <button
               type="button"
@@ -479,8 +603,44 @@ export function App() {
 
       {/* Dedicated Center Arena — Floating Toast Overlays Never Shift Board Height! */}
       <main className="board-arena">
-        {sessionMode === "onchain" && onchainDecoded?.lifecycle === "waiting_for_opponent" ? (
-          <div className="status-toast interactive-toast">
+        {inMatchmakingQueue ? (
+          <div className="status-toast interactive-toast" role="status" aria-live="polite">
+            <span>
+              <span className="live-dot" aria-hidden="true" />
+              <strong>Searching Devnet Lobby</strong>{" "}
+              {queueStartedAtMs ? `(${formatElapsed(Date.now() - queueStartedAtMs)})` : ""} — keep
+              practicing while we match you!
+            </span>
+            <button
+              type="button"
+              className="wood-chip-btn"
+              onClick={() => leaveRandomQueue(wallet.publicKey)}
+            >
+              Cancel Queue
+            </button>
+          </div>
+        ) : matchmakingPhase === "matched_creating" ||
+          matchmakingPhase === "matched_waiting_creator" ||
+          matchmakingPhase === "matched_joining" ? (
+          <div className="status-toast interactive-toast" role="status" aria-live="polite">
+            <span>
+              <span className="live-dot" aria-hidden="true" />
+              {matchmakingPhase === "matched_creating"
+                ? `Matched with ${matchedOpponentShort ?? "opponent"}! Approve 1 wallet signature to open match...`
+                : matchmakingPhase === "matched_waiting_creator"
+                  ? `Matched with ${matchedOpponentShort ?? "opponent"}! Waiting for creator to open match on Solana...`
+                  : `Match ready! Approve 1 wallet signature to join & play...`}
+            </span>
+            <button
+              type="button"
+              className="wood-chip-btn"
+              onClick={() => startPracticeMatch("practice_ai", "kitchen_chaos", 7)}
+            >
+              Cancel
+            </button>
+          </div>
+        ) : sessionMode === "onchain" && onchainDecoded?.lifecycle === "waiting_for_opponent" ? (
+          <div className="status-toast interactive-toast" role="status" aria-live="polite">
             <span>
               Open Challenge: <strong>{formatWagerSol(onchainDecoded.wagerLamports)}</strong> &bull;{" "}
               {onchainDecoded.ruleset.preset === "classic" ? "Classic" : "Kitchen Chaos"}{" "}
@@ -489,14 +649,23 @@ export function App() {
               {deadlineSecsLeft !== null ? ` • Join: ${formatCountdown(deadlineSecsLeft)}` : ""}
             </span>
             {wallet.publicKey && onchainDecoded.players[0].equals(wallet.publicKey) ? (
-              <button
-                type="button"
-                className="wood-chip-btn"
-                disabled={isBusyTx}
-                onClick={() => void cancelUnmatchedOnChain(connection, wallet)}
-              >
-                Cancel &amp; Refund
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="wood-chip-btn accent-amber"
+                  onClick={() => void handleCopyInviteLink()}
+                >
+                  {inviteCopyFeedback || "Copy Invite Link"}
+                </button>
+                <button
+                  type="button"
+                  className="wood-chip-btn"
+                  disabled={isBusyTx}
+                  onClick={() => void cancelUnmatchedOnChain(connection, wallet)}
+                >
+                  Cancel &amp; Refund
+                </button>
+              </>
             ) : !wallet.publicKey ? (
               <button
                 type="button"
@@ -514,7 +683,12 @@ export function App() {
                   onClick={() =>
                     void useGameStore
                       .getState()
-                      .joinOnChainChallenge(connection, wallet, onchainMatchPda)
+                      .joinOnChainChallenge(
+                        connection,
+                        wallet,
+                        onchainMatchPda,
+                        onchainRoomId ?? undefined,
+                      )
                   }
                 >
                   Accept &amp; Join ({formatWagerSol(onchainDecoded.wagerLamports)})
@@ -523,7 +697,11 @@ export function App() {
             )}
           </div>
         ) : (
-          <div className={`status-toast ${bannerText ? "is-visible" : ""}`}>
+          <div
+            className={`status-toast ${bannerText ? "is-visible" : ""}`}
+            role="status"
+            aria-live="polite"
+          >
             {bannerText ?? ""}
           </div>
         )}
@@ -652,6 +830,18 @@ export function App() {
             Undo
           </button>
 
+          {canDirectLockFallback && (
+            <button
+              type="button"
+              className="ability-token selected"
+              disabled={isBusyTx}
+              onClick={() => void lockTurnFallbackOnChain(connection, wallet)}
+              title="Opponent is taking long — lock directly on Solana now so you can claim forfeit if they miss the deadline"
+            >
+              Lock On-Chain (Wallet)
+            </button>
+          )}
+
           {canRevealFallback && (
             <button
               type="button"
@@ -671,12 +861,12 @@ export function App() {
               <button
                 type="button"
                 className={`ability-token ${canClaimTimeoutNow ? "selected" : ""}`}
-                disabled={isBusyTx}
+                disabled={isBusyTx || !canClaimTimeoutNow}
                 onClick={() => void claimTimeoutOnChain(connection, wallet)}
                 title={
                   canClaimTimeoutNow
                     ? "Deadline has passed — click to recover stakes or claim forfeit!"
-                    : "Available once the join or turn deadline expires"
+                    : "Unlocks automatically once the join or turn countdown expires"
                 }
               >
                 {canClaimTimeoutNow ? "Claim Timeout!" : "Claim Timeout"}
@@ -695,8 +885,24 @@ export function App() {
         </div>
       </footer>
 
-      {showSetup && <MatchSetupModal onClose={() => setShowSetup(false)} />}
-      {showWardrobe && <WardrobeModal onClose={() => setShowWardrobe(false)} />}
+      {showSetup && (
+        <MatchSetupModal
+          onClose={() => setShowSetup(false)}
+          onOpenWallet={() => {
+            setShowSetup(false);
+            setShowWalletModal(true);
+          }}
+        />
+      )}
+      {showWardrobe && (
+        <WardrobeModal
+          onClose={() => setShowWardrobe(false)}
+          onOpenWallet={() => {
+            setShowWardrobe(false);
+            setShowWalletModal(true);
+          }}
+        />
+      )}
       {showWalletModal && <WalletSelectModal onClose={() => setShowWalletModal(false)} />}
       {showRules && <RulesModal onClose={() => setShowRules(false)} />}
       {showSummary && matchState && (
@@ -704,6 +910,7 @@ export function App() {
           sessionMode={sessionMode}
           localSeat={localSeat}
           matchState={matchState}
+          ruleset={ruleset}
           onchainDecoded={onchainDecoded}
           onchainMatchPda={onchainMatchPda}
           lastConfirmedTxSig={lastConfirmedTxSig}
