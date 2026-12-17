@@ -516,7 +516,7 @@ export function App() {
     ? `${wallet.publicKey.toBase58().slice(0, 4)}..${wallet.publicKey.toBase58().slice(-4)}${
         walletBalanceSol !== null ? ` (${walletBalanceSol.toFixed(2)}◎)` : ""
       }`
-    : usingGuestSigner
+    : effectivePlayer?.isGuest || usingGuestSigner
       ? "Guest (0◎ Free) · Wallet"
       : "Connect Wallet";
 

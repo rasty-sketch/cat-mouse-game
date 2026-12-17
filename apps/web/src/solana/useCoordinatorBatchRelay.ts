@@ -188,6 +188,10 @@ export function useCoordinatorBatchRelay(
           }
 
           if (ev.type === "match_setup_aborted" && ev.room_id === store.onchainRoomId) {
+            // Never clobber an already-created or live on-chain match with a stale abort notice
+            if (store.onchainMatchPda || store.onchainDecoded?.lifecycle === "active") {
+              return;
+            }
             useGameStore.setState({
               matchmakingPhase: "idle",
               matchedOpponentShort: null,
@@ -205,13 +209,14 @@ export function useCoordinatorBatchRelay(
               myPubkey &&
               !autoJoinedMatchRef.current.has(ev.match_pubkey)
             ) {
+              // Claim dedupe slot SYNCHRONOUSLY before any await so match_ready_to_join cannot double-join!
+              autoJoinedMatchRef.current.add(ev.match_pubkey);
               await store.syncOnChainMatchAccount(connection, ev.match_pubkey, myPubkey);
               const updated = useGameStore.getState();
               if (
                 updated.onchainDecoded?.lifecycle === "waiting_for_opponent" &&
                 !updated.onchainDecoded.players[0].equals(myPubkey)
               ) {
-                autoJoinedMatchRef.current.add(ev.match_pubkey);
                 useGameStore.setState({
                   matchmakingPhase: "matched_joining",
                   onchainMatchPda: ev.match_pubkey,

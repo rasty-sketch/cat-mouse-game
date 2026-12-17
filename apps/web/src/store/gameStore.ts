@@ -228,6 +228,7 @@ interface GameStoreState {
 
 let replaySeq = 1;
 let activeQueueUnsub: (() => void) | null = null;
+let joinInFlightPda: string | null = null;
 
 // Serializes concurrent on-chain sync calls (WS + accountChange + poll) to prevent double replays/reveals
 let syncRunning = false;
@@ -254,13 +255,24 @@ function friendlySolanaError(err: unknown): string {
   if (raw.includes("User rejected") || raw.includes("rejected the request")) {
     return "Wallet signature cancelled.";
   }
+  if (raw.includes("MatchNotOpenForJoin") || raw.includes("0x1779")) {
+    return "This match is already active or closed.";
+  }
+  if (raw.includes("CannotPlayAgainstSelf")) {
+    return "You cannot join your own match.";
+  }
+  if (raw.includes("JoinDeadlineExpired")) {
+    return "This challenge's join timer has expired.";
+  }
   if (raw.includes("Attempt to debit an account") || raw.includes("no record of a prior credit")) {
     return "Insufficient Devnet SOL (make sure your wallet is switched to Devnet and click Get Free Devnet SOL).";
   }
   if (raw.includes("0x1") && raw.toLowerCase().includes("insufficient")) {
     return "Insufficient Devnet SOL for wager + rent.";
   }
-  return raw;
+  // Keep toast messages crisp so raw RPC simulation dumps never cover the board
+  const compact = raw.replace(/\s+/g, " ").trim();
+  return compact.length > 140 ? `${compact.slice(0, 137)}...` : compact;
 }
 
 const MATCH_ACCOUNT_SIZE_BYTES = 617;
@@ -1324,6 +1336,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           ? "Approve 1 free signature (0 SOL — Coordinator sponsors rent & gas)..."
           : "Approve 1 wallet signature to create match & authorize Session Key...",
     });
+    let matchConfirmedOnChain = false;
     try {
       const ruleset = wasmBuildRuleset(preset, boardSize, boardSize);
       const matchId = customMatchId ?? BigInt(Date.now());
@@ -1374,6 +1387,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           sponsorRentLamports: rentLamports,
         },
       );
+      matchConfirmedOnChain = true;
       if (!player.isGuest) {
         void get().refreshWalletBalance(connection, player.publicKey);
       }
@@ -1411,10 +1425,15 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
             ? `Free gas-sponsored challenge ready! Share link (${matchPda.toBase58().slice(0, 8)}...)`
             : `Challenge created! Share link ready (${matchPda.toBase58().slice(0, 8)}...)`,
       });
-      await get().syncOnChainMatchAccount(connection, matchPda.toBase58(), player.publicKey);
+      // Don't treat a transient post-confirm sync hiccup as match creation failure!
+      try {
+        await get().syncOnChainMatchAccount(connection, matchPda.toBase58(), player.publicKey);
+      } catch {
+        // Subscription & 4.5s safety poll will sync immediately
+      }
       return shareUrl;
     } catch (err) {
-      if (roomId) {
+      if (roomId && !matchConfirmedOnChain) {
         coordinatorSocket.send({
           type: "abort_match_setup",
           room_id: roomId,
@@ -1443,60 +1462,94 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }
 
     const matchPdaStr = parsed.matchPda;
+    if (joinInFlightPda === matchPdaStr) {
+      return;
+    }
+    joinInFlightPda = matchPdaStr;
+
     const activeRoom = roomId || parsed.roomId || matchPdaStr;
     const matchPda = new PublicKey(matchPdaStr);
 
-    // Persist match PDA & room IMMEDIATELY and inspect wager terms before picking signer
-    set({
-      sessionMode: "onchain",
-      onchainMatchPda: matchPdaStr,
-      onchainRoomId: activeRoom,
-      isBusyTx: true,
-      chainStatusBanner: "Loading match details from Solana Devnet...",
-    });
-    const shareUrl = `${window.location.origin}${window.location.pathname}?match=${matchPdaStr}&room=${activeRoom}`;
-    window.history.replaceState({}, "", shareUrl);
-    await get().syncOnChainMatchAccount(connection, matchPdaStr, wallet.publicKey);
-
-    const decoded = get().onchainDecoded;
-    const isFreeMatch = !decoded || decoded.wagerLamports === 0n;
-    if (!isFreeMatch && !wallet.publicKey) {
-      set({
-        isBusyTx: false,
-        matchmakingPhase: "idle",
-        chainStatusBanner: "This match has a SOL wager — connect your Solana Devnet wallet to join!",
-      });
-      return;
-    }
-
-    const player = isFreeMatch
-      ? resolveFreePlaySigner(wallet)
-      : { signer: wallet, publicKey: wallet.publicKey!, isGuest: false };
-
-    await coordinatorSocket.waitUntilReady(900);
-    const willSponsorFree =
-      isFreeMatch && coordinatorSocket.cosignEnabled && Boolean(coordinatorSocket.feePayerPubkey);
-
-    if (player.isGuest && !willSponsorFree) {
-      set({
-        isBusyTx: false,
-        matchmakingPhase: "idle",
-        chainStatusBanner:
-          "Free gas-sponsored Coordinator is offline — connect a Devnet wallet to join directly.",
-      });
-      return;
-    }
-
-    set({
-      usingGuestSigner: player.isGuest,
-      chainStatusBanner: player.isGuest
-        ? "Joining free gas-sponsored Devnet match (0 SOL · 0 popups)..."
-        : willSponsorFree
-          ? "Approve 1 free signature (0 SOL — Coordinator sponsors gas)..."
-          : "Approve 1 wallet signature to join match & authorize Session Key...",
-    });
-
     try {
+      // Persist match PDA & room IMMEDIATELY and inspect wager & lifecycle before picking signer
+      set({
+        sessionMode: "onchain",
+        onchainMatchPda: matchPdaStr,
+        onchainRoomId: activeRoom,
+        isBusyTx: true,
+        chainStatusBanner: "Loading match details from Solana Devnet...",
+      });
+      const shareUrl = `${window.location.origin}${window.location.pathname}?match=${matchPdaStr}&room=${activeRoom}`;
+      window.history.replaceState({}, "", shareUrl);
+      await get().syncOnChainMatchAccount(
+        connection,
+        matchPdaStr,
+        wallet.publicKey ?? getExistingGuestPublicKey(),
+      );
+
+      const decoded = get().onchainDecoded;
+      const isFreeMatch = !decoded || decoded.wagerLamports === 0n;
+      if (!isFreeMatch && !wallet.publicKey) {
+        set({
+          matchmakingPhase: "idle",
+          chainStatusBanner: "This match has a SOL wager — connect your Solana Devnet wallet to join!",
+        });
+        return;
+      }
+
+      const player = isFreeMatch
+        ? resolveFreePlaySigner(wallet)
+        : { signer: wallet, publicKey: wallet.publicKey!, isGuest: false };
+
+      // Guard against duplicate auto-join or already-active/closed matches!
+      if (decoded) {
+        if (decoded.players[0].equals(player.publicKey)) {
+          set({ matchmakingPhase: "idle", localSeat: 0 });
+          return;
+        }
+        if (decoded.lifecycle === "active") {
+          const alreadySeated = decoded.players[1].equals(player.publicKey);
+          set({
+            matchmakingPhase: "idle",
+            usingGuestSigner: alreadySeated ? player.isGuest : get().usingGuestSigner,
+            localSeat: alreadySeated ? 1 : get().localSeat,
+            chainStatusBanner: alreadySeated
+              ? "Match live on Solana! Plot your hidden move."
+              : "This match is already active between two players (spectating).",
+          });
+          return;
+        }
+        if (decoded.lifecycle !== "waiting_for_opponent") {
+          set({
+            matchmakingPhase: "idle",
+            chainStatusBanner: "This challenge is already closed.",
+          });
+          return;
+        }
+      }
+
+      await coordinatorSocket.waitUntilReady(900);
+      const willSponsorFree =
+        isFreeMatch && coordinatorSocket.cosignEnabled && Boolean(coordinatorSocket.feePayerPubkey);
+
+      if (player.isGuest && !willSponsorFree) {
+        set({
+          matchmakingPhase: "idle",
+          chainStatusBanner:
+            "Free gas-sponsored Coordinator is offline — connect a Devnet wallet to join directly.",
+        });
+        return;
+      }
+
+      set({
+        usingGuestSigner: player.isGuest,
+        chainStatusBanner: player.isGuest
+          ? "Joining free gas-sponsored Devnet match (0 SOL · 0 popups)..."
+          : willSponsorFree
+            ? "Approve 1 free signature (0 SOL — Coordinator sponsors gas)..."
+            : "Approve 1 wallet signature to join match & authorize Session Key...",
+      });
+
       const sessionKp = await getOrCreateMatchSessionKey(
         player.publicKey.toBase58(),
         matchPdaStr,
@@ -1549,13 +1602,40 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           ? "Match live on Solana (0 SOL spent)! Zero wallet popups during play!"
           : "Match live on Solana! Session Key active — zero wallet popups during play!",
       });
-      await get().syncOnChainMatchAccount(connection, matchPdaStr, player.publicKey);
+      try {
+        await get().syncOnChainMatchAccount(connection, matchPdaStr, player.publicKey);
+      } catch {
+        // Subscription & safety poll will sync immediately
+      }
     } catch (err) {
-      set({
-        matchmakingPhase: "idle",
-        chainStatusBanner: `Join failed: ${friendlySolanaError(err)} — click Accept & Join to retry.`,
-      });
+      // Re-check on-chain state: if the match already became active with us seated, don't show a scary error!
+      try {
+        await get().syncOnChainMatchAccount(
+          connection,
+          matchPdaStr,
+          wallet.publicKey ?? getExistingGuestPublicKey(),
+        );
+      } catch {
+        // Ignore
+      }
+      const after = get().onchainDecoded;
+      const myPk = wallet.publicKey ?? getExistingGuestPublicKey();
+      if (after?.lifecycle === "active" && myPk && after.players[1].equals(myPk)) {
+        set({
+          localSeat: 1,
+          matchmakingPhase: "idle",
+          chainStatusBanner: "Match live on Solana! Plot your hidden move.",
+        });
+      } else {
+        set({
+          matchmakingPhase: "idle",
+          chainStatusBanner: `Join failed: ${friendlySolanaError(err)}`,
+        });
+      }
     } finally {
+      if (joinInFlightPda === matchPdaStr) {
+        joinInFlightPda = null;
+      }
       set({ isBusyTx: false });
     }
   },
@@ -1898,8 +1978,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         } else if (decoded.lifecycle === "closed_by_timeout") {
           nextBanner = "Match closed by deadline recovery — funds settled on-chain.";
         } else if (decoded.lifecycle === "active" && decoded.phase === "awaiting_locks") {
-          if (prevDecoded?.lifecycle === "waiting_for_opponent") {
-            nextBanner = `Opponent joined! Round 1 live — you are the ${role.toUpperCase()}!`;
+          const isStaleSetupErr =
+            Boolean(prevState.chainStatusBanner) &&
+            /cancelled or failed|Join failed|Create match failed|MatchNotOpenForJoin/i.test(
+              prevState.chainStatusBanner!,
+            );
+          if (prevDecoded?.lifecycle === "waiting_for_opponent" || isStaleSetupErr) {
+            nextBanner = `Round ${decoded.engine.round_number} live — you are the ${role.toUpperCase()}! Plot your hidden move.`;
           } else if (turnAdvanced) {
             nextBanner =
               decoded.engine.round_number === 2 && decoded.engine.round.turn_number === 1
