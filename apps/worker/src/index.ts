@@ -72,7 +72,7 @@ export default {
 
     if (url.pathname === "/health" && request.method === "GET") {
       const feePayer = parseFeePayerKeypairJson(env.COORDINATOR_KEYPAIR_JSON);
-      const hub = env.COORDINATOR_HUB.getByName("global");
+      const hub = env.COORDINATOR_HUB.getByName("global-v2");
       let stats = { online_count: 0, waiting: [] as unknown[] };
       try {
         stats = await hub.getStats();
@@ -107,7 +107,7 @@ export default {
     }
 
     if (url.pathname === "/api/lobby" && request.method === "GET") {
-      const hub = env.COORDINATOR_HUB.getByName("global");
+      const hub = env.COORDINATOR_HUB.getByName("global-v2");
       const stats = await hub.getStats();
       return jsonWithCors(request, env, {
         ok: true,
@@ -163,7 +163,7 @@ export default {
           request.headers.get("CF-Connecting-IP") ||
           request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ||
           "unknown";
-        const hub = env.COORDINATOR_HUB.getByName("global");
+        const hub = env.COORDINATOR_HUB.getByName("global-v2");
         const quota = await hub.checkAndRecordCosignQuota(res.kind, clientIp, res.actorPubkey);
         if (!quota.allowed) {
           console.error(
@@ -204,7 +204,7 @@ export default {
     }
 
     if (url.pathname === "/ws") {
-      const hub = env.COORDINATOR_HUB.getByName("global");
+      const hub = env.COORDINATOR_HUB.getByName("global-v2");
       return hub.fetch(request);
     }
 
