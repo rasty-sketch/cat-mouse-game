@@ -4,7 +4,9 @@ import {
   Keypair,
   LAMPORTS_PER_SOL,
   PublicKey,
+  SystemProgram,
   Transaction,
+  TransactionInstruction,
 } from "@solana/web3.js";
 import type { WalletContextState } from "@solana/wallet-adapter-react";
 import type {
@@ -61,6 +63,11 @@ import {
   saveCommitSecret,
 } from "../solana/sessionVault";
 import { coordinatorSocket, type LobbyQueueItem } from "../solana/coordinatorClient";
+import {
+  getExistingGuestPublicKey,
+  resolveActiveMatchSigner,
+  resolveFreePlaySigner,
+} from "../solana/guestWallet";
 
 export type PlaySessionMode = "practice_ai" | "pass_and_play" | "onchain";
 export type MatchmakingPhase =
@@ -111,6 +118,8 @@ interface GameStoreState {
   // Live Coordinator & Lobby state
   coordinatorConnected: boolean;
   coordinatorCosignEnabled: boolean;
+  feePayerBalanceSol: number | null;
+  usingGuestSigner: boolean;
   onlineCount: number;
   lobbyWaiting: LobbyQueueItem[];
   roomPeerCount: number;
@@ -254,6 +263,31 @@ function friendlySolanaError(err: unknown): string {
   return raw;
 }
 
+const MATCH_ACCOUNT_SIZE_BYTES = 617;
+const MAX_SPONSORED_MATCH_RENT_LAMPORTS = 1_918_375;
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function isUserRejection(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw.includes("User rejected") || raw.includes("rejected the request");
+}
+
 async function sendAndConfirmWalletTx(
   connection: Connection,
   wallet: WalletContextState,
@@ -276,6 +310,100 @@ async function sendAndConfirmWalletTx(
     "confirmed",
   );
   return sig;
+}
+
+/**
+ * Sends a transaction sponsored by the Coordinator fee-payer by default (covering gas, and
+ * optionally exact MatchAccount rent for free `0 SOL` matches).
+ * - Guest signers sign locally with zero popups.
+ * - Connected wallets sign once via `signTransaction` with 0 SOL net balance change.
+ * - Falls back to direct wallet submission only if Coordinator co-sign is unavailable and the
+ *   player has a connected wallet.
+ */
+async function sendSponsoredOrWalletTx(
+  connection: Connection,
+  signer: WalletContextState,
+  instructions: TransactionInstruction[],
+  options: {
+    isGuest: boolean;
+    preferSponsor: boolean;
+    sponsorRentLamports?: number;
+    localKeypairSigner?: Keypair;
+  },
+): Promise<{ sig: string; sponsored: boolean }> {
+  const { isGuest, preferSponsor, sponsorRentLamports = 0, localKeypairSigner } = options;
+
+  if (preferSponsor) {
+    await coordinatorSocket.waitUntilReady(900);
+    const feePayerStr = coordinatorSocket.feePayerPubkey;
+    const canCoSign =
+      coordinatorSocket.cosignEnabled &&
+      Boolean(feePayerStr) &&
+      (Boolean(localKeypairSigner) || isGuest || Boolean(signer.signTransaction));
+
+    if (canCoSign && feePayerStr) {
+      const feePayer = new PublicKey(feePayerStr);
+      const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+      const tx = new Transaction({ feePayer, blockhash, lastValidBlockHeight });
+
+      if (sponsorRentLamports > 0 && signer.publicKey) {
+        tx.add(
+          SystemProgram.transfer({
+            fromPubkey: feePayer,
+            toPubkey: signer.publicKey,
+            lamports: Math.min(sponsorRentLamports, MAX_SPONSORED_MATCH_RENT_LAMPORTS),
+          }),
+        );
+      }
+      for (const ix of instructions) {
+        tx.add(ix);
+      }
+
+      let signedTx = tx;
+      if (localKeypairSigner) {
+        signedTx.partialSign(localKeypairSigner);
+      } else if (signer.signTransaction) {
+        signedTx = await signer.signTransaction(tx);
+      }
+
+      const partialB64 = bytesToBase64(
+        signedTx.serialize({ requireAllSignatures: false, verifySignatures: false }),
+      );
+
+      let signedB64: string;
+      try {
+        signedB64 = await coordinatorSocket.requestFeePayerCoSign(partialB64);
+      } catch (cosignErr) {
+        if (isGuest || localKeypairSigner || isUserRejection(cosignErr)) {
+          throw cosignErr;
+        }
+        // Coordinator unavailable or rate-limited — fall back to connected wallet paying directly
+        const fallbackTx = new Transaction().add(...instructions);
+        const sig = await sendAndConfirmWalletTx(connection, signer, fallbackTx);
+        return { sig, sponsored: false };
+      }
+
+      const rawSigned = base64ToBytes(signedB64);
+      const sig = await connection.sendRawTransaction(rawSigned, {
+        skipPreflight: false,
+        preflightCommitment: "confirmed",
+      });
+      await connection.confirmTransaction(
+        { signature: sig, blockhash, lastValidBlockHeight },
+        "confirmed",
+      );
+      return { sig, sponsored: true };
+    }
+  }
+
+  if (isGuest || localKeypairSigner) {
+    throw new Error(
+      "Free gas-sponsored Coordinator is offline right now — connect a Solana Devnet wallet to play directly.",
+    );
+  }
+  const directTx = new Transaction().add(...instructions);
+  const sig = await sendAndConfirmWalletTx(connection, signer, directTx);
+  return { sig, sponsored: false };
 }
 
 function computeRoleForSeat(matchState: EngineMatchState, seat: 0 | 1): Role {
@@ -333,6 +461,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   coordinatorConnected: false,
   coordinatorCosignEnabled: false,
+  feePayerBalanceSol: null,
+  usingGuestSigner: false,
   onlineCount: 0,
   lobbyWaiting: [],
   roomPeerCount: 0,
@@ -926,7 +1056,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }
 
     // --- Mode 3: Full On-Chain Solana Commit-Reveal (Session Key + Batch / Fallback) ---
-    if (!connection || !wallet?.publicKey || !state.onchainMatchPda || !state.onchainDecoded) {
+    const activePlayer = resolveActiveMatchSigner(
+      wallet,
+      state.onchainDecoded,
+      state.usingGuestSigner,
+    );
+    if (!connection || !activePlayer || !state.onchainMatchPda || !state.onchainDecoded) {
       set({ plannerMessage: "Connect your Solana wallet to submit on-chain moves." });
       return;
     }
@@ -968,7 +1103,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       });
 
       const sessionKp = await getOrCreateMatchSessionKey(
-        wallet.publicKey.toBase58(),
+        activePlayer.publicKey.toBase58(),
         matchPda.toBase58(),
       );
 
@@ -990,17 +1125,28 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           false,
         );
 
-      // Fallback (direct trustless wallet submission when Coordinator is offline or cosign disabled):
+      // Fallback (direct submission when Coordinator batch relay is unavailable):
       if (!relayed) {
+        const useSponsoredSession =
+          coordinatorSocket.cosignEnabled && Boolean(coordinatorSocket.feePayerPubkey);
         const lockIx = await buildLockTurnIx({
-          signer: wallet.publicKey,
+          signer: useSponsoredSession ? sessionKp.publicKey : activePlayer.publicKey,
           matchPda,
           seat,
           commitment,
         });
-        const sig = await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(lockIx));
+        const { sig } = await sendSponsoredOrWalletTx(
+          connection,
+          activePlayer.signer,
+          [lockIx],
+          {
+            isGuest: activePlayer.isGuest,
+            preferSponsor: useSponsoredSession,
+            localKeypairSigner: useSponsoredSession ? sessionKp : undefined,
+          },
+        );
         set({ lastConfirmedTxSig: sig });
-        await get().syncOnChainMatchAccount(connection, matchPda.toBase58(), wallet.publicKey);
+        await get().syncOnChainMatchAccount(connection, matchPda.toBase58(), activePlayer.publicKey);
         set({
           chainStatusBanner: "Move commitment locked on-chain! Waiting for opponent's lock...",
         });
@@ -1148,34 +1294,56 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     customMatchId,
     roomId,
   ) => {
-    if (!wallet.publicKey) {
-      set({ chainStatusBanner: "Connect your Solana Devnet wallet first!" });
+    const isFree = wagerSol <= 0;
+    if (!isFree && !wallet.publicKey) {
+      set({ chainStatusBanner: "Connect your Solana Devnet wallet to create a wagered match!" });
       return null;
     }
+    const player = isFree
+      ? resolveFreePlaySigner(wallet)
+      : { signer: wallet, publicKey: wallet.publicKey!, isGuest: false };
+
+    await coordinatorSocket.waitUntilReady(900);
+    const willSponsorFree =
+      isFree && coordinatorSocket.cosignEnabled && Boolean(coordinatorSocket.feePayerPubkey);
+
+    if (player.isGuest && !willSponsorFree) {
+      set({
+        chainStatusBanner:
+          "Free gas-sponsored Coordinator is offline right now — connect a Solana Devnet wallet to create directly.",
+      });
+      return null;
+    }
+
     set({
       isBusyTx: true,
-      chainStatusBanner: "Approve 1 wallet signature to create match & authorize Session Key...",
+      usingGuestSigner: player.isGuest,
+      chainStatusBanner: player.isGuest
+        ? "Opening free gas-sponsored Devnet match (0 SOL · 0 popups)..."
+        : willSponsorFree
+          ? "Approve 1 free signature (0 SOL — Coordinator sponsors rent & gas)..."
+          : "Approve 1 wallet signature to create match & authorize Session Key...",
     });
     try {
       const ruleset = wasmBuildRuleset(preset, boardSize, boardSize);
       const matchId = customMatchId ?? BigInt(Date.now());
       const wagerLamports = BigInt(Math.round(wagerSol * LAMPORTS_PER_SOL));
 
-      const [predictedPda] = deriveMatchPda(wallet.publicKey, matchId);
+      const [predictedPda] = deriveMatchPda(player.publicKey, matchId);
       const sessionKp = await getOrCreateMatchSessionKey(
-        wallet.publicKey.toBase58(),
+        player.publicKey.toBase58(),
         predictedPda.toBase58(),
       );
       const expiresAt = BigInt(Math.floor(Date.now() / 1000) + 7200);
 
       const state = get();
       const useOutfit: OutfitStyleId =
-        state.claimedOutfitAsset && state.equippedOutfit === state.claimedOutfitStyle
+        !player.isGuest && state.claimedOutfitAsset && state.equippedOutfit === state.claimedOutfitStyle
           ? state.equippedOutfit
           : 0;
 
       const { ix, matchPda } = await buildCreateMatchIx({
-        creator: wallet.publicKey,
+        creator: player.publicKey,
         matchId,
         wagerLamports,
         ruleset,
@@ -1188,21 +1356,40 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
             : null,
       });
 
-      const sig = await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(ix));
-      void get().refreshWalletBalance(connection, wallet.publicKey);
+      let rentLamports = 0;
+      if (willSponsorFree) {
+        const fetchedRent = await connection
+          .getMinimumBalanceForRentExemption(MATCH_ACCOUNT_SIZE_BYTES)
+          .catch(() => MAX_SPONSORED_MATCH_RENT_LAMPORTS);
+        rentLamports = Math.min(fetchedRent, MAX_SPONSORED_MATCH_RENT_LAMPORTS);
+      }
+
+      const { sig, sponsored } = await sendSponsoredOrWalletTx(
+        connection,
+        player.signer,
+        [ix],
+        {
+          isGuest: player.isGuest,
+          preferSponsor: willSponsorFree,
+          sponsorRentLamports: rentLamports,
+        },
+      );
+      if (!player.isGuest) {
+        void get().refreshWalletBalance(connection, player.publicKey);
+      }
 
       const activeRoom = roomId || matchPda.toBase58();
       coordinatorSocket.connect();
       coordinatorSocket.send({
         type: "subscribe_room",
         room_id: activeRoom,
-        wallet: wallet.publicKey.toBase58(),
+        wallet: player.publicKey.toBase58(),
       });
       coordinatorSocket.send({
         type: "announce_match_created",
         room_id: activeRoom,
         match_pubkey: matchPda.toBase58(),
-        creator: wallet.publicKey.toBase58(),
+        creator: player.publicKey.toBase58(),
       });
 
       const shareUrl = `${window.location.origin}${window.location.pathname}?match=${matchPda.toBase58()}&room=${activeRoom}`;
@@ -1217,10 +1404,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         lastAnimatedTurnKey: null,
         matchmakingPhase: "idle",
         chainStatusBanner: roomId
-          ? "Match opened on Solana! Waiting for your matched opponent to join..."
-          : `Challenge created! Share link ready (${matchPda.toBase58().slice(0, 8)}...)`,
+          ? sponsored
+            ? "Free match opened on Solana (0 SOL spent)! Waiting for your opponent to join..."
+            : "Match opened on Solana! Waiting for your matched opponent to join..."
+          : sponsored
+            ? `Free gas-sponsored challenge ready! Share link (${matchPda.toBase58().slice(0, 8)}...)`
+            : `Challenge created! Share link ready (${matchPda.toBase58().slice(0, 8)}...)`,
       });
-      await get().syncOnChainMatchAccount(connection, matchPda.toBase58(), wallet.publicKey);
+      await get().syncOnChainMatchAccount(connection, matchPda.toBase58(), player.publicKey);
       return shareUrl;
     } catch (err) {
       if (roomId) {
@@ -1241,10 +1432,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   joinOnChainChallenge: async (connection, wallet, matchPdaOrLink, roomId) => {
-    if (!wallet.publicKey) {
-      set({ chainStatusBanner: "Connect your Solana Devnet wallet first!" });
-      return;
-    }
     let parsed: { matchPda: string; roomId: string | null };
     try {
       parsed = parseMatchInviteInput(matchPdaOrLink);
@@ -1259,32 +1446,70 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const activeRoom = roomId || parsed.roomId || matchPdaStr;
     const matchPda = new PublicKey(matchPdaStr);
 
-    // Persist match PDA & room IMMEDIATELY so if wallet popup fails/cancels, user keeps the Retry button!
+    // Persist match PDA & room IMMEDIATELY and inspect wager terms before picking signer
     set({
       sessionMode: "onchain",
       onchainMatchPda: matchPdaStr,
       onchainRoomId: activeRoom,
       isBusyTx: true,
-      chainStatusBanner: "Approve 1 wallet signature to join match & authorize Session Key...",
+      chainStatusBanner: "Loading match details from Solana Devnet...",
     });
     const shareUrl = `${window.location.origin}${window.location.pathname}?match=${matchPdaStr}&room=${activeRoom}`;
     window.history.replaceState({}, "", shareUrl);
     await get().syncOnChainMatchAccount(connection, matchPdaStr, wallet.publicKey);
 
+    const decoded = get().onchainDecoded;
+    const isFreeMatch = !decoded || decoded.wagerLamports === 0n;
+    if (!isFreeMatch && !wallet.publicKey) {
+      set({
+        isBusyTx: false,
+        matchmakingPhase: "idle",
+        chainStatusBanner: "This match has a SOL wager — connect your Solana Devnet wallet to join!",
+      });
+      return;
+    }
+
+    const player = isFreeMatch
+      ? resolveFreePlaySigner(wallet)
+      : { signer: wallet, publicKey: wallet.publicKey!, isGuest: false };
+
+    await coordinatorSocket.waitUntilReady(900);
+    const willSponsorFree =
+      isFreeMatch && coordinatorSocket.cosignEnabled && Boolean(coordinatorSocket.feePayerPubkey);
+
+    if (player.isGuest && !willSponsorFree) {
+      set({
+        isBusyTx: false,
+        matchmakingPhase: "idle",
+        chainStatusBanner:
+          "Free gas-sponsored Coordinator is offline — connect a Devnet wallet to join directly.",
+      });
+      return;
+    }
+
+    set({
+      usingGuestSigner: player.isGuest,
+      chainStatusBanner: player.isGuest
+        ? "Joining free gas-sponsored Devnet match (0 SOL · 0 popups)..."
+        : willSponsorFree
+          ? "Approve 1 free signature (0 SOL — Coordinator sponsors gas)..."
+          : "Approve 1 wallet signature to join match & authorize Session Key...",
+    });
+
     try {
       const sessionKp = await getOrCreateMatchSessionKey(
-        wallet.publicKey.toBase58(),
+        player.publicKey.toBase58(),
         matchPdaStr,
       );
       const expiresAt = BigInt(Math.floor(Date.now() / 1000) + 7200);
       const state = get();
       const useOutfit: OutfitStyleId =
-        state.claimedOutfitAsset && state.equippedOutfit === state.claimedOutfitStyle
+        !player.isGuest && state.claimedOutfitAsset && state.equippedOutfit === state.claimedOutfitStyle
           ? state.equippedOutfit
           : 0;
 
       const ix = await buildJoinMatchIx({
-        opponent: wallet.publicKey,
+        opponent: player.publicKey,
         matchPda,
         sessionKey: sessionKp.publicKey,
         sessionExpiresAt: expiresAt,
@@ -1295,14 +1520,24 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
             : null,
       });
 
-      const sig = await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(ix));
-      void get().refreshWalletBalance(connection, wallet.publicKey);
+      const { sig, sponsored } = await sendSponsoredOrWalletTx(
+        connection,
+        player.signer,
+        [ix],
+        {
+          isGuest: player.isGuest,
+          preferSponsor: willSponsorFree,
+        },
+      );
+      if (!player.isGuest) {
+        void get().refreshWalletBalance(connection, player.publicKey);
+      }
 
       coordinatorSocket.connect();
       coordinatorSocket.send({
         type: "subscribe_room",
         room_id: activeRoom,
-        wallet: wallet.publicKey.toBase58(),
+        wallet: player.publicKey.toBase58(),
       });
 
       set({
@@ -1310,9 +1545,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         lastConfirmedTxSig: sig,
         lastAnimatedTurnKey: null,
         matchmakingPhase: "idle",
-        chainStatusBanner: "Match live on Solana! Session Key active — zero wallet popups during play!",
+        chainStatusBanner: sponsored
+          ? "Match live on Solana (0 SOL spent)! Zero wallet popups during play!"
+          : "Match live on Solana! Session Key active — zero wallet popups during play!",
       });
-      await get().syncOnChainMatchAccount(connection, matchPdaStr, wallet.publicKey);
+      await get().syncOnChainMatchAccount(connection, matchPdaStr, player.publicKey);
     } catch (err) {
       set({
         matchmakingPhase: "idle",
@@ -1324,15 +1561,21 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   joinRandomQueueOnChain: async (connection, wallet, wagerSol, preset, boardSize) => {
-    if (!wallet.publicKey) {
-      set({ chainStatusBanner: "Connect your Solana Devnet wallet to enter random matchmaking!" });
+    const isFree = wagerSol <= 0;
+    if (!isFree && !wallet.publicKey) {
+      set({ chainStatusBanner: "Connect your Solana Devnet wallet to enter a wagered queue!" });
       return;
     }
+    const player = isFree
+      ? resolveFreePlaySigner(wallet)
+      : { signer: wallet, publicKey: wallet.publicKey!, isGuest: false };
+
     clearQueueListener();
-    const myWalletStr = wallet.publicKey.toBase58();
+    const myWalletStr = player.publicKey.toBase58();
     const ruleset = wasmBuildRuleset(preset, boardSize, boardSize);
     const wagerLamports = Math.round(wagerSol * LAMPORTS_PER_SOL);
     set({
+      usingGuestSigner: player.isGuest,
       inMatchmakingQueue: true,
       matchmakingPhase: "searching",
       queueStartedAtMs: Date.now(),
@@ -1353,9 +1596,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }
 
     activeQueueUnsub = coordinatorSocket.onEvent((ev) => {
-      if (ev.type !== "queue_matched" || !wallet.publicKey) return;
+      if (ev.type !== "queue_matched") return;
       clearQueueListener();
-      const me = wallet.publicKey.toBase58();
+      const me = myWalletStr;
       const isCreator = ev.creator_wallet === me;
       const oppShort = shortPubkey(isCreator ? ev.opponent_wallet : ev.creator_wallet);
       kitchenAudio.playStaminaChime();
@@ -1370,8 +1613,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         onchainRoomId: ev.room_id,
         onchainMatchPda: null,
         chainStatusBanner: isCreator
-          ? `Opponent found (${oppShort})! Approve 1 signature to open match on Solana...`
-          : `Opponent found (${oppShort})! Waiting for creator to initialize the match PDA...`,
+          ? player.isGuest
+            ? `Opponent found (${oppShort})! Opening free sponsored match automatically...`
+            : `Opponent found (${oppShort})! Approve 1 free signature to open match...`
+          : `Opponent found (${oppShort})! Waiting for creator to open match on Solana...`,
       });
 
       if (isCreator) {
@@ -1379,7 +1624,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         const matchedPreset = ev.ruleset.preset === "classic" ? "classic" : "kitchen_chaos";
         void get().createOnChainChallenge(
           connection,
-          wallet,
+          player.signer,
           matchedWagerSol,
           matchedPreset,
           ev.ruleset.board_width,
@@ -1399,7 +1644,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       {
         type: "join_queue",
         wallet: myWalletStr,
-        display_name: shortPubkey(myWalletStr),
+        display_name: player.isGuest ? `Guest ${shortPubkey(myWalletStr)}` : shortPubkey(myWalletStr),
         wager_lamports: wagerLamports,
         ruleset,
       },
@@ -1418,18 +1663,24 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     set({
       inMatchmakingQueue: true,
       matchmakingPhase: "searching",
-      chainStatusBanner:
-        "Searching live lobby for opponent (feel free to close Setup & practice while waiting)...",
+      chainStatusBanner: isFree
+        ? "Searching live Free Matchmaking queue (0 SOL · Gas & Rent Sponsored — practice while waiting!)..."
+        : "Searching live lobby for opponent (feel free to close Setup & practice while waiting)...",
     });
   },
 
   acceptLobbyEntryOnChain: async (connection, wallet, entry) => {
-    if (!wallet.publicKey) {
-      set({ chainStatusBanner: "Connect your Solana Devnet wallet to join this lobby challenge!" });
+    const isFree = entry.wager_lamports === 0;
+    if (!isFree && !wallet.publicKey) {
+      set({ chainStatusBanner: "Connect your Solana Devnet wallet to join this wagered challenge!" });
       return;
     }
+    const player = isFree
+      ? resolveFreePlaySigner(wallet)
+      : { signer: wallet, publicKey: wallet.publicKey!, isGuest: false };
+
     clearQueueListener();
-    const myWalletStr = wallet.publicKey.toBase58();
+    const myWalletStr = player.publicKey.toBase58();
     const connected = await coordinatorSocket.waitUntilConnected(2500);
     if (!connected) {
       set({ chainStatusBanner: "Coordinator disconnected — reconnecting, please retry!" });
@@ -1437,6 +1688,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }
 
     set({
+      usingGuestSigner: player.isGuest,
       inMatchmakingQueue: false,
       queueStartedAtMs: null,
       matchmakingPhase: "matched_waiting_creator",
@@ -1454,9 +1706,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         });
         return;
       }
-      if (ev.type !== "queue_matched" || !wallet.publicKey) return;
+      if (ev.type !== "queue_matched") return;
       clearQueueListener();
-      const me = wallet.publicKey.toBase58();
+      const me = myWalletStr;
       const isCreator = ev.creator_wallet === me;
       const oppShort = shortPubkey(isCreator ? ev.opponent_wallet : ev.creator_wallet);
       kitchenAudio.playStaminaChime();
@@ -1468,8 +1720,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         onchainRoomId: ev.room_id,
         onchainMatchPda: null,
         chainStatusBanner: isCreator
-          ? `Paired with ${oppShort}! Approve 1 signature to open match...`
-          : `Paired with ${oppShort}! Waiting for creator to initialize match on Solana...`,
+          ? player.isGuest
+            ? `Paired with ${oppShort}! Opening free sponsored match automatically...`
+            : `Paired with ${oppShort}! Approve 1 free signature to open match...`
+          : `Paired with ${oppShort}! Waiting for creator to open match on Solana...`,
       });
 
       if (isCreator) {
@@ -1477,7 +1731,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         const matchedPreset = ev.ruleset.preset === "classic" ? "classic" : "kitchen_chaos";
         void get().createOnChainChallenge(
           connection,
-          wallet,
+          player.signer,
           matchedWagerSol,
           matchedPreset,
           ev.ruleset.board_width,
@@ -1498,7 +1752,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         type: "accept_queue_entry",
         entry_id: entry.entry_id,
         wallet: myWalletStr,
-        display_name: shortPubkey(myWalletStr),
+        display_name: player.isGuest ? `Guest ${shortPubkey(myWalletStr)}` : shortPubkey(myWalletStr),
       },
       false,
     );
@@ -1506,11 +1760,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   leaveRandomQueue: (walletPk) => {
     clearQueueListener();
-    if (walletPk) {
+    const effectivePk = walletPk ?? getExistingGuestPublicKey();
+    if (effectivePk) {
       coordinatorSocket.send(
         {
           type: "leave_queue",
-          wallet: walletPk.toBase58(),
+          wallet: effectivePk.toBase58(),
         },
         false,
       );
@@ -1781,7 +2036,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   lockTurnFallbackOnChain: async (connection, wallet) => {
     const state = get();
-    if (!wallet.publicKey || !state.onchainMatchPda || !state.onchainDecoded) return;
+    const activePlayer = resolveActiveMatchSigner(
+      wallet,
+      state.onchainDecoded,
+      state.usingGuestSigner,
+    );
+    if (!activePlayer || !state.onchainMatchPda || !state.onchainDecoded) return;
     const decoded = state.onchainDecoded;
     const seat = state.localSeat;
     if (
@@ -1807,22 +2067,36 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         throw new Error("No saved move commitment found for this turn.");
       }
       const matchPda = new PublicKey(state.onchainMatchPda);
+      const useSponsoredSession =
+        coordinatorSocket.cosignEnabled && Boolean(coordinatorSocket.feePayerPubkey);
+      const sessionKp = useSponsoredSession
+        ? await getOrCreateMatchSessionKey(activePlayer.publicKey.toBase58(), state.onchainMatchPda)
+        : undefined;
       const lockIx = await buildLockTurnIx({
-        signer: wallet.publicKey,
+        signer: sessionKp ? sessionKp.publicKey : activePlayer.publicKey,
         matchPda,
         seat,
         commitment: hexToBytes(saved.commitmentHex),
       });
-      const sig = await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(lockIx));
+      const { sig } = await sendSponsoredOrWalletTx(
+        connection,
+        activePlayer.signer,
+        [lockIx],
+        {
+          isGuest: activePlayer.isGuest,
+          preferSponsor: useSponsoredSession,
+          localKeypairSigner: sessionKp,
+        },
+      );
       set({ lastConfirmedTxSig: sig });
-      await get().syncOnChainMatchAccount(connection, state.onchainMatchPda, wallet.publicKey);
+      await get().syncOnChainMatchAccount(connection, state.onchainMatchPda, activePlayer.publicKey);
       set({
         chainStatusBanner:
           "Move locked directly on Solana! If opponent stalls past deadline, you can claim forfeit.",
       });
     } catch (err) {
       set({
-        chainStatusBanner: `Direct wallet lock failed: ${friendlySolanaError(err)}`,
+        chainStatusBanner: `Direct lock failed: ${friendlySolanaError(err)}`,
       });
     } finally {
       set({ isBusyTx: false });
@@ -1831,12 +2105,17 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   revealTurnFallbackOnChain: async (connection, wallet) => {
     const state = get();
-    if (!wallet.publicKey || !state.onchainMatchPda || !state.onchainDecoded) return;
+    const activePlayer = resolveActiveMatchSigner(
+      wallet,
+      state.onchainDecoded,
+      state.usingGuestSigner,
+    );
+    if (!activePlayer || !state.onchainMatchPda || !state.onchainDecoded) return;
     const decoded = state.onchainDecoded;
     const seat = state.localSeat;
     if (decoded.lifecycle !== "active" || decoded.phase !== "awaiting_reveals") return;
 
-    set({ isBusyTx: true, chainStatusBanner: "Submitting direct wallet reveal on Solana..." });
+    set({ isBusyTx: true, chainStatusBanner: "Submitting direct reveal on Solana..." });
     try {
       const saved = await loadCommitSecret(
         state.onchainMatchPda,
@@ -1850,8 +2129,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         );
       }
       const matchPda = new PublicKey(state.onchainMatchPda);
+      const useSponsoredSession =
+        coordinatorSocket.cosignEnabled && Boolean(coordinatorSocket.feePayerPubkey);
+      const sessionKp = useSponsoredSession
+        ? await getOrCreateMatchSessionKey(activePlayer.publicKey.toBase58(), state.onchainMatchPda)
+        : undefined;
       const ix = await buildRevealTurnIx({
-        signer: wallet.publicKey,
+        signer: sessionKp ? sessionKp.publicKey : activePlayer.publicKey,
         matchPda,
         creatorWallet: decoded.players[0],
         opponentWallet: decoded.players[1],
@@ -1860,17 +2144,26 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         plan: saved.plan,
         salt: hexToBytes(saved.saltHex),
       });
-      const sig = await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(ix));
+      const { sig } = await sendSponsoredOrWalletTx(
+        connection,
+        activePlayer.signer,
+        [ix],
+        {
+          isGuest: activePlayer.isGuest,
+          preferSponsor: useSponsoredSession,
+          localKeypairSigner: sessionKp,
+        },
+      );
       set({ lastConfirmedTxSig: sig });
       await get().syncOnChainMatchAccount(
         connection,
         state.onchainMatchPda,
-        wallet.publicKey,
+        activePlayer.publicKey,
         sig,
       );
     } catch (err) {
       set({
-        chainStatusBanner: `Wallet reveal failed: ${friendlySolanaError(err)}`,
+        chainStatusBanner: `Direct reveal failed: ${friendlySolanaError(err)}`,
       });
     } finally {
       set({ isBusyTx: false });
@@ -1879,17 +2172,28 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   cancelUnmatchedOnChain: async (connection, wallet) => {
     const state = get();
-    if (!wallet.publicKey || !state.onchainMatchPda) return;
-    set({ isBusyTx: true, chainStatusBanner: "Cancelling unmatched challenge & refunding stake..." });
+    const activePlayer = resolveActiveMatchSigner(
+      wallet,
+      state.onchainDecoded,
+      state.usingGuestSigner,
+    );
+    if (!activePlayer || !state.onchainMatchPda) return;
+    set({ isBusyTx: true, chainStatusBanner: "Cancelling unmatched challenge..." });
     try {
       const ix = await buildCancelMatchIx({
-        creator: wallet.publicKey,
+        creator: activePlayer.publicKey,
         matchPda: new PublicKey(state.onchainMatchPda),
       });
-      const sig = await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(ix));
+      const isFree = !state.onchainDecoded || state.onchainDecoded.wagerLamports === 0n;
+      const { sig } = await sendSponsoredOrWalletTx(connection, activePlayer.signer, [ix], {
+        isGuest: activePlayer.isGuest,
+        preferSponsor: isFree,
+      });
       set({ lastConfirmedTxSig: sig });
-      void get().refreshWalletBalance(connection, wallet.publicKey);
-      await get().syncOnChainMatchAccount(connection, state.onchainMatchPda, wallet.publicKey);
+      if (!activePlayer.isGuest) {
+        void get().refreshWalletBalance(connection, activePlayer.publicKey);
+      }
+      await get().syncOnChainMatchAccount(connection, state.onchainMatchPda, activePlayer.publicKey);
       set({ chainStatusBanner: "Challenge cancelled — stake refunded with zero fee." });
     } catch (err) {
       set({
@@ -1902,21 +2206,32 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   claimTimeoutOnChain: async (connection, wallet) => {
     const state = get();
-    if (!wallet.publicKey || !state.onchainMatchPda || !state.onchainDecoded) return;
+    const activePlayer = resolveActiveMatchSigner(
+      wallet,
+      state.onchainDecoded,
+      state.usingGuestSigner,
+    );
+    if (!activePlayer || !state.onchainMatchPda || !state.onchainDecoded) return;
     set({ isBusyTx: true, chainStatusBanner: "Claiming expired match timeout recovery..." });
     try {
       const ix = await buildClaimTimeoutIx({
-        caller: wallet.publicKey,
+        caller: activePlayer.publicKey,
         matchPda: new PublicKey(state.onchainMatchPda),
         creatorWallet: state.onchainDecoded.players[0],
         opponentWallet: state.onchainDecoded.players[1].equals(PublicKey.default)
           ? state.onchainDecoded.players[0]
           : state.onchainDecoded.players[1],
       });
-      const sig = await sendAndConfirmWalletTx(connection, wallet, new Transaction().add(ix));
+      const isFree = state.onchainDecoded.wagerLamports === 0n;
+      const { sig } = await sendSponsoredOrWalletTx(connection, activePlayer.signer, [ix], {
+        isGuest: activePlayer.isGuest,
+        preferSponsor: isFree,
+      });
       set({ lastConfirmedTxSig: sig });
-      void get().refreshWalletBalance(connection, wallet.publicKey);
-      await get().syncOnChainMatchAccount(connection, state.onchainMatchPda, wallet.publicKey);
+      if (!activePlayer.isGuest) {
+        void get().refreshWalletBalance(connection, activePlayer.publicKey);
+      }
+      await get().syncOnChainMatchAccount(connection, state.onchainMatchPda, activePlayer.publicKey);
       set({ chainStatusBanner: "Timeout closure confirmed — funds settled under deadline rules!" });
     } catch (err) {
       set({

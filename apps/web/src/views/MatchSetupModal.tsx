@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { LAMPORTS_PER_SOL } from "@solana/web3.js";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { useGameStore } from "../store/gameStore";
+import { getExistingGuestPublicKey } from "../solana/guestWallet";
 
 interface MatchSetupModalProps {
   onClose: () => void;
@@ -32,6 +33,7 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
   const matchmakingPhase = useGameStore((s) => s.matchmakingPhase);
   const coordinatorConnected = useGameStore((s) => s.coordinatorConnected);
   const coordinatorCosignEnabled = useGameStore((s) => s.coordinatorCosignEnabled);
+  const feePayerBalanceSol = useGameStore((s) => s.feePayerBalanceSol);
   const onlineCount = useGameStore((s) => s.onlineCount);
   const lobbyWaiting = useGameStore((s) => s.lobbyWaiting);
   const walletBalanceSol = useGameStore((s) => s.walletBalanceSol);
@@ -63,8 +65,9 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
     }
   }, [matchmakingPhase, onClose]);
 
-  const myWalletShort = wallet.publicKey
-    ? `${wallet.publicKey.toBase58().slice(0, 4)}..${wallet.publicKey.toBase58().slice(-4)}`
+  const activeIdentityPk = wallet.publicKey ?? getExistingGuestPublicKey();
+  const myWalletShort = activeIdentityPk
+    ? `${activeIdentityPk.toBase58().slice(0, 4)}..${activeIdentityPk.toBase58().slice(-4)}`
     : null;
 
   const handleCopyLink = async (link: string) => {
@@ -81,7 +84,11 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
     }, 2000);
   };
 
-  const lowSol = wallet.publicKey !== null && walletBalanceSol !== null && walletBalanceSol < 0.015;
+  // Only warn about low Devnet SOL when player actually picks a paid wager (or if sponsorship is offline)
+  const lowSol =
+    wallet.publicKey !== null &&
+    walletBalanceSol !== null &&
+    (wagerSol > 0 ? walletBalanceSol < wagerSol + 0.005 : !coordinatorCosignEnabled && walletBalanceSol < 0.005);
 
   return (
     <div className="modal-scrim" onClick={onClose}>
@@ -94,8 +101,10 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
       >
         <h2 id="match-setup-title">Tabletop Match Setup</h2>
         <p className="recipe-sub">
-          Jump into a live Solana Devnet match with popup-free Session Keys, join someone waiting
-          in the lobby, or play instant offline practice.
+          Free Random Matchmaking on Solana Devnet is <strong>100% gas &amp; rent sponsored</strong>{" "}
+          by the Coordinator fee-payer (<strong>0 SOL needed</strong> — play instantly or with your
+          wallet!). Wagered matches also use the Coordinator fee-payer for all turns so you never
+          get 48 popups.
         </p>
 
         {/* Live Coordinator + Devnet Wallet Status Bar */}
@@ -108,7 +117,7 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
             <strong>
               {coordinatorConnected
                 ? coordinatorCosignEnabled
-                  ? "Devnet Coordinator Live · 0-Popup Turns"
+                  ? `Fee-Payer Live${feePayerBalanceSol !== null ? ` (${feePayerBalanceSol.toFixed(2)}◎)` : ""} · Free Matchmaking & 0-Popup Turns`
                   : "Coordinator Connected · Matchmaking Ready"
                 : "Coordinator Reconnecting..."}
             </strong>
@@ -125,7 +134,7 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
               className="wood-chip-btn accent-sage"
               onClick={onOpenWallet}
             >
-              Connect Devnet Wallet
+              Connect Wallet (Optional for Free)
             </button>
           ) : (
             <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
@@ -184,17 +193,17 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
                     <button
                       type="button"
                       className="wood-chip-btn"
-                      onClick={() => leaveRandomQueue(wallet.publicKey)}
+                      onClick={() => leaveRandomQueue(activeIdentityPk)}
                     >
                       Leave Queue
                     </button>
-                  ) : !wallet.publicKey ? (
+                  ) : !wallet.publicKey && entry.wager_lamports > 0 ? (
                     <button
                       type="button"
                       className="wood-chip-btn accent-sage"
                       onClick={onOpenWallet}
                     >
-                      Connect to Play
+                      Connect Wallet ({formatWagerLabel(entry.wager_lamports)})
                     </button>
                   ) : (
                     <button
@@ -203,7 +212,7 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
                       disabled={isBusyTx}
                       onClick={() => void acceptLobbyEntryOnChain(connection, wallet, entry)}
                     >
-                      Match Now!
+                      {entry.wager_lamports === 0 ? "Match Now! (Free)" : "Match Now!"}
                     </button>
                   )}
                 </div>
@@ -213,8 +222,8 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
         ) : (
           <div className="lobby-empty-row">
             <span>
-              No open players waiting right now — click <strong>Quick Match</strong> below to open
-              the queue (anyone joining next will pair with you in 1 click!).
+              No open players waiting right now — click <strong>Quick Match (Free)</strong> to open
+              the sponsored queue (0 SOL needed, works even without a wallet!).
             </span>
             {!inMatchmakingQueue && (
               <button
@@ -222,17 +231,13 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
                 className="wood-chip-btn accent-sage"
                 disabled={isBusyTx}
                 onClick={() => {
-                  if (!wallet.publicKey) {
-                    onOpenWallet();
-                    return;
-                  }
                   setPreset("kitchen_chaos");
                   setBoardSize(7);
                   setWagerSol(0);
                   void joinRandomQueueOnChain(connection, wallet, 0, "kitchen_chaos", 7);
                 }}
               >
-                Quick Match (7×7 · Free)
+                Quick Match (7×7 · Free · 0 SOL)
               </button>
             )}
           </div>
@@ -288,7 +293,7 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
               className={`wood-chip-btn ${wagerSol === amt ? "accent-amber" : ""}`}
               onClick={() => setWagerSol(amt)}
             >
-              {amt === 0 ? "0 SOL (Friendly)" : `${amt} SOL Wager`}
+              {amt === 0 ? "0 SOL (Free · Sponsored)" : `${amt} SOL Wager`}
             </button>
           ))}
         </div>
@@ -300,20 +305,20 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
               className="wood-chip-btn accent-sage"
               disabled={isBusyTx}
               onClick={() => {
-                if (!wallet.publicKey) {
+                if (wagerSol > 0 && !wallet.publicKey) {
                   onOpenWallet();
                   return;
                 }
                 void joinRandomQueueOnChain(connection, wallet, wagerSol, preset, boardSize);
               }}
             >
-              Find Random Devnet Match
+              {wagerSol === 0 ? "Find Free Random Match (0 SOL)" : `Find ${wagerSol} SOL Match`}
             </button>
           ) : (
             <button
               type="button"
               className="wood-chip-btn"
-              onClick={() => leaveRandomQueue(wallet.publicKey)}
+              onClick={() => leaveRandomQueue(activeIdentityPk)}
             >
               Cancel Queue Search...
             </button>
@@ -324,7 +329,7 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
             className="wood-chip-btn accent-amber"
             disabled={isBusyTx}
             onClick={async () => {
-              if (!wallet.publicKey) {
+              if (wagerSol > 0 && !wallet.publicKey) {
                 onOpenWallet();
                 return;
               }
@@ -341,7 +346,7 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
               }
             }}
           >
-            Create Friend Invite Link
+            {wagerSol === 0 ? "Create Free Invite Link (0 SOL)" : "Create Friend Invite Link"}
           </button>
         </div>
 
@@ -378,10 +383,6 @@ export function MatchSetupModal({ onClose, onOpenWallet }: MatchSetupModalProps)
             className="wood-chip-btn accent-amber"
             disabled={!joinPdaInput.trim() || isBusyTx}
             onClick={async () => {
-              if (!wallet.publicKey) {
-                onOpenWallet();
-                return;
-              }
               await joinOnChainChallenge(connection, wallet, joinPdaInput.trim());
               onClose();
             }}

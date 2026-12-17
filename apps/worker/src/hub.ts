@@ -161,6 +161,14 @@ export class CoordinatorHub extends DurableObject<Env> {
           state_json TEXT NOT NULL,
           updated_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS cosign_usage (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          kind TEXT NOT NULL,
+          ip TEXT NOT NULL,
+          actor TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_cosign_usage_created ON cosign_usage(created_at);
       `);
     });
   }
@@ -319,6 +327,82 @@ export class CoordinatorHub extends DurableObject<Env> {
 
   public async getStats(): Promise<{ online_count: number; waiting: LobbyQueueItem[] }> {
     return this.getLobbyState();
+  }
+
+  public async checkAndRecordCosignQuota(
+    kind: "batch" | "sponsored_create" | "sponsored_gas",
+    ip: string,
+    actor: string,
+  ): Promise<{ allowed: boolean; reason?: string }> {
+    const now = Date.now();
+    // Prune entries older than 24h
+    this.ctx.storage.sql.exec("DELETE FROM cosign_usage WHERE created_at < ?", now - 86_400_000);
+
+    if (kind === "sponsored_create") {
+      const actorRecent = this.ctx.storage.sql
+        .exec<{ cnt: number }>(
+          "SELECT COUNT(*) as cnt FROM cosign_usage WHERE kind = 'sponsored_create' AND actor = ? AND created_at > ?",
+          actor,
+          now - 600_000,
+        )
+        .toArray()[0]?.cnt ?? 0;
+      if (actorRecent >= 8) {
+        return {
+          allowed: false,
+          reason: "Free sponsored match creation limit reached for this player (try again in a few minutes).",
+        };
+      }
+
+      const ipHourly = this.ctx.storage.sql
+        .exec<{ cnt: number }>(
+          "SELECT COUNT(*) as cnt FROM cosign_usage WHERE kind = 'sponsored_create' AND ip = ? AND created_at > ?",
+          ip,
+          now - 3_600_000,
+        )
+        .toArray()[0]?.cnt ?? 0;
+      if (ipHourly >= 25) {
+        return {
+          allowed: false,
+          reason: "Hourly free sponsored match limit reached for your network.",
+        };
+      }
+
+      const globalDaily = this.ctx.storage.sql
+        .exec<{ cnt: number }>(
+          "SELECT COUNT(*) as cnt FROM cosign_usage WHERE kind = 'sponsored_create' AND created_at > ?",
+          now - 86_400_000,
+        )
+        .toArray()[0]?.cnt ?? 0;
+      if (globalDaily >= 250) {
+        return {
+          allowed: false,
+          reason: "Daily sponsored free-match pool cap reached; connect a Devnet wallet to create directly.",
+        };
+      }
+    } else {
+      const ipMin = this.ctx.storage.sql
+        .exec<{ cnt: number }>(
+          "SELECT COUNT(*) as cnt FROM cosign_usage WHERE kind != 'sponsored_create' AND ip = ? AND created_at > ?",
+          ip,
+          now - 60_000,
+        )
+        .toArray()[0]?.cnt ?? 0;
+      if (ipMin >= 120) {
+        return {
+          allowed: false,
+          reason: "Co-sign rate limit exceeded; please slow down briefly.",
+        };
+      }
+    }
+
+    this.ctx.storage.sql.exec(
+      "INSERT INTO cosign_usage (kind, ip, actor, created_at) VALUES (?, ?, ?, ?)",
+      kind,
+      ip,
+      actor,
+      now,
+    );
+    return { allowed: true };
   }
 
   private async isFeePayerFunded(pubkeyBase58: string): Promise<boolean> {

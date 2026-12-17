@@ -4,7 +4,7 @@ import {
   MIN_FEE_PAYER_BALANCE_LAMPORTS,
   fetchSolanaBalanceLamports,
   parseFeePayerKeypairJson,
-  validateAndCoSignBatchTx,
+  validateAndCoSignTx,
 } from "./cosigner";
 export { CoordinatorHub } from "./hub";
 
@@ -158,18 +158,44 @@ export default {
 
       const programId = env.CAT_MOUSE_PROGRAM_ID || DEFAULT_CAT_MOUSE_PROGRAM_ID;
       try {
-        const signedTxBase64 = await validateAndCoSignBatchTx(
-          parsed.tx_base64,
-          feePayer,
-          programId,
-        );
+        const res = await validateAndCoSignTx(parsed.tx_base64, feePayer, programId);
+        const clientIp =
+          request.headers.get("CF-Connecting-IP") ||
+          request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ||
+          "unknown";
+        const hub = env.COORDINATOR_HUB.getByName("global");
+        const quota = await hub.checkAndRecordCosignQuota(res.kind, clientIp, res.actorPubkey);
+        if (!quota.allowed) {
+          console.error(
+            JSON.stringify({
+              event: "cosign_rate_limited",
+              kind: res.kind,
+              actor: res.actorPubkey,
+              reason: quota.reason,
+            }),
+          );
+          return jsonWithCors(
+            request,
+            env,
+            { error: quota.reason || "rate limit exceeded" },
+            429,
+          );
+        }
         console.log(
           JSON.stringify({
             event: "cosign_ok",
+            kind: res.kind,
+            actor: res.actorPubkey,
+            sponsored_lamports: res.sponsoredLamports,
             fee_payer: feePayer.publicKeyBase58,
           }),
         );
-        return jsonWithCors(request, env, { signed_tx_base64: signedTxBase64 }, 200);
+        return jsonWithCors(
+          request,
+          env,
+          { signed_tx_base64: res.signedTxBase64, kind: res.kind },
+          200,
+        );
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         console.error(JSON.stringify({ event: "cosign_rejected", error: message }));

@@ -10,6 +10,7 @@ import { kitchenAudio } from "./audio/kitchenAudio";
 import { KitchenStage, type StageSceneSnapshot } from "./stage/KitchenStage";
 import { useGameStore } from "./store/gameStore";
 import { useCoordinatorBatchRelay } from "./solana/useCoordinatorBatchRelay";
+import { getExistingGuestPublicKey, resolveActiveMatchSigner } from "./solana/guestWallet";
 import { MatchSetupModal } from "./views/MatchSetupModal";
 import { MatchSummaryModal } from "./views/MatchSummaryModal";
 import { RulesModal } from "./views/RulesModal";
@@ -79,6 +80,7 @@ export function App() {
   const isBusyTx = useGameStore((s) => s.isBusyTx);
   const coordinatorConnected = useGameStore((s) => s.coordinatorConnected);
   const coordinatorCosignEnabled = useGameStore((s) => s.coordinatorCosignEnabled);
+  const usingGuestSigner = useGameStore((s) => s.usingGuestSigner);
   const onlineCount = useGameStore((s) => s.onlineCount);
   const lobbyWaiting = useGameStore((s) => s.lobbyWaiting);
   const inMatchmakingQueue = useGameStore((s) => s.inMatchmakingQueue);
@@ -102,7 +104,11 @@ export function App() {
   const revealTurnFallbackOnChain = useGameStore((s) => s.revealTurnFallbackOnChain);
   const cancelUnmatchedOnChain = useGameStore((s) => s.cancelUnmatchedOnChain);
   const claimTimeoutOnChain = useGameStore((s) => s.claimTimeoutOnChain);
+  const joinRandomQueueOnChain = useGameStore((s) => s.joinRandomQueueOnChain);
   const leaveRandomQueue = useGameStore((s) => s.leaveRandomQueue);
+
+  const effectivePlayer = resolveActiveMatchSigner(wallet, onchainDecoded, usingGuestSigner);
+  const effectivePubkey = effectivePlayer?.publicKey ?? wallet.publicKey ?? getExistingGuestPublicKey();
 
   useEffect(() => {
     void bootEngine();
@@ -111,9 +117,9 @@ export function App() {
   // Load on-chain match even BEFORE wallet connects so friends & spectators immediately see board + entry terms!
   useEffect(() => {
     if (onchainMatchPda) {
-      void syncOnChainMatchAccount(connection, onchainMatchPda, wallet.publicKey);
+      void syncOnChainMatchAccount(connection, onchainMatchPda, effectivePubkey);
     }
-  }, [connection, onchainMatchPda, syncOnChainMatchAccount, wallet.publicKey]);
+  }, [connection, effectivePubkey, onchainMatchPda, syncOnChainMatchAccount]);
 
   // Refresh claimed NFT & Devnet SOL balance on wallet change (and clear stale state on disconnect/switch!)
   useEffect(() => {
@@ -183,10 +189,10 @@ export function App() {
   const isLocalParticipant =
     sessionMode !== "onchain" ||
     Boolean(
-      wallet.publicKey &&
+      effectivePubkey &&
         onchainDecoded &&
-        (onchainDecoded.players[0].equals(wallet.publicKey) ||
-          onchainDecoded.players[1].equals(wallet.publicKey)),
+        (onchainDecoded.players[0].equals(effectivePubkey) ||
+          onchainDecoded.players[1].equals(effectivePubkey)),
     );
 
   const canInteract =
@@ -470,8 +476,8 @@ export function App() {
 
   const otherWaitingCount = lobbyWaiting.filter(
     (entry) =>
-      !wallet.publicKey ||
-      !wallet.publicKey.toBase58().startsWith(entry.wallet_short.slice(0, 4)),
+      !effectivePubkey ||
+      !effectivePubkey.toBase58().startsWith(entry.wallet_short.slice(0, 4)),
   ).length;
 
   const handleCopyInviteLink = async () => {
@@ -510,7 +516,9 @@ export function App() {
     ? `${wallet.publicKey.toBase58().slice(0, 4)}..${wallet.publicKey.toBase58().slice(-4)}${
         walletBalanceSol !== null ? ` (${walletBalanceSol.toFixed(2)}◎)` : ""
       }`
-    : "Connect Wallet";
+    : usingGuestSigner
+      ? "Guest (0◎ Free) · Wallet"
+      : "Connect Wallet";
 
   return (
     <div className="tabletop-shell">
@@ -531,16 +539,27 @@ export function App() {
         <div className="title-cluster">
           <h1 className="game-logo">Cat &amp; Mouse</h1>
           <div className="top-pill-strip">
+            {sessionMode !== "onchain" && !inMatchmakingQueue && (
+              <button
+                type="button"
+                className="wood-chip-btn accent-sage"
+                disabled={isBusyTx}
+                title="Instant Free Random Match on Solana Devnet — Coordinator fee-payer sponsors rent & gas (0 SOL needed!)"
+                onClick={() =>
+                  void joinRandomQueueOnChain(connection, wallet, 0, "kitchen_chaos", 7)
+                }
+              >
+                {coordinatorConnected && <span className="live-dot" aria-hidden="true" />}
+                Quick Match (Free · 0◎)
+              </button>
+            )}
             <button
               type="button"
               className="wood-chip-btn accent-amber"
               onClick={() => setShowSetup(true)}
             >
-              {coordinatorConnected && (
-                <span className="live-dot" aria-hidden="true" />
-              )}
               {sessionMode === "practice_ai"
-                ? `Play Online / Mode`
+                ? `Lobby / Mode`
                 : sessionMode === "pass_and_play"
                   ? "2P Hotseat"
                   : "On-Chain Devnet"}
@@ -614,7 +633,7 @@ export function App() {
             <button
               type="button"
               className="wood-chip-btn"
-              onClick={() => leaveRandomQueue(wallet.publicKey)}
+              onClick={() => leaveRandomQueue(effectivePubkey)}
             >
               Cancel Queue
             </button>
@@ -648,7 +667,7 @@ export function App() {
               {(onchainDecoded.feeBpsSnapshot / 100).toFixed(2)}%
               {deadlineSecsLeft !== null ? ` • Join: ${formatCountdown(deadlineSecsLeft)}` : ""}
             </span>
-            {wallet.publicKey && onchainDecoded.players[0].equals(wallet.publicKey) ? (
+            {effectivePubkey && onchainDecoded.players[0].equals(effectivePubkey) ? (
               <>
                 <button
                   type="button"
@@ -666,13 +685,13 @@ export function App() {
                   Cancel &amp; Refund
                 </button>
               </>
-            ) : !wallet.publicKey ? (
+            ) : !wallet.publicKey && onchainDecoded.wagerLamports > 0n ? (
               <button
                 type="button"
                 className="wood-chip-btn accent-amber"
                 onClick={() => setShowWalletModal(true)}
               >
-                Connect Wallet to Join
+                Connect Wallet to Join ({formatWagerSol(onchainDecoded.wagerLamports)})
               </button>
             ) : (
               onchainMatchPda && (
@@ -691,7 +710,11 @@ export function App() {
                       )
                   }
                 >
-                  Accept &amp; Join ({formatWagerSol(onchainDecoded.wagerLamports)})
+                  Accept &amp; Join (
+                  {onchainDecoded.wagerLamports === 0n
+                    ? "Free · 0 SOL"
+                    : formatWagerSol(onchainDecoded.wagerLamports)}
+                  )
                 </button>
               )
             )}
@@ -838,7 +861,7 @@ export function App() {
               onClick={() => void lockTurnFallbackOnChain(connection, wallet)}
               title="Opponent is taking long — lock directly on Solana now so you can claim forfeit if they miss the deadline"
             >
-              Lock On-Chain (Wallet)
+              Lock On-Chain
             </button>
           )}
 
@@ -848,9 +871,9 @@ export function App() {
               className="ability-token selected"
               disabled={isBusyTx}
               onClick={() => void revealTurnFallbackOnChain(connection, wallet)}
-              title="Submit your saved move reveal directly with your main wallet if Coordinator batching stalls"
+              title="Submit your saved move reveal directly on Solana if Coordinator batching stalls"
             >
-              Reveal Move (Wallet)
+              Reveal Move
             </button>
           )}
 

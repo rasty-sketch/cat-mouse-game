@@ -9,6 +9,7 @@ import {
 } from "./borshCodec";
 import { useGameStore } from "../store/gameStore";
 import { getOrCreateMatchSessionKey, hexToBytes, loadCommitSecret } from "./sessionVault";
+import { resolveActiveMatchSigner } from "./guestWallet";
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -43,11 +44,13 @@ export function useCoordinatorBatchRelay(
   const onchainMatchPda = useGameStore((s) => s.onchainMatchPda);
   const onchainRoomId = useGameStore((s) => s.onchainRoomId);
   const onchainDecoded = useGameStore((s) => s.onchainDecoded);
+  const usingGuestSigner = useGameStore((s) => s.usingGuestSigner);
   const syncOnChainMatchAccount = useGameStore((s) => s.syncOnChainMatchAccount);
 
   const walletRef = useRef(wallet);
   walletRef.current = wallet;
-  const walletKeyStr = wallet.publicKey?.toBase58() ?? null;
+  const effectivePlayer = resolveActiveMatchSigner(wallet, onchainDecoded, usingGuestSigner);
+  const walletKeyStr = effectivePlayer?.publicKey.toBase58() ?? wallet.publicKey?.toBase58() ?? null;
 
   // Dedupe guard preventing double batch assembly / submission per (seat, phase, room, round, turn)
   const inflightBatchKeysRef = useRef<Set<string>>(new Set());
@@ -69,7 +72,11 @@ export function useCoordinatorBatchRelay(
     const subId = connection.onAccountChange(
       pk,
       () => {
-        void syncOnChainMatchAccount(connection, onchainMatchPda, walletRef.current.publicKey);
+        const st = useGameStore.getState();
+        const viewerPk =
+          resolveActiveMatchSigner(walletRef.current, st.onchainDecoded, st.usingGuestSigner)
+            ?.publicKey ?? walletRef.current.publicKey;
+        void syncOnChainMatchAccount(connection, onchainMatchPda, viewerPk);
       },
       "confirmed",
     );
@@ -89,7 +96,11 @@ export function useCoordinatorBatchRelay(
     if (isTerminal) return;
 
     const timer = window.setInterval(() => {
-      void syncOnChainMatchAccount(connection, onchainMatchPda, walletRef.current.publicKey);
+      const st = useGameStore.getState();
+      const viewerPk =
+        resolveActiveMatchSigner(walletRef.current, st.onchainDecoded, st.usingGuestSigner)
+          ?.publicKey ?? walletRef.current.publicKey;
+      void syncOnChainMatchAccount(connection, onchainMatchPda, viewerPk);
     }, 4500);
     return () => window.clearInterval(timer);
   }, [connection, onchainDecoded?.lifecycle, onchainMatchPda, sessionMode, syncOnChainMatchAccount]);
@@ -120,7 +131,13 @@ export function useCoordinatorBatchRelay(
       void (async () => {
         const store = useGameStore.getState();
         const activeWallet = walletRef.current;
-        const myPubkey = activeWallet.publicKey;
+        const resolvedPlayer = resolveActiveMatchSigner(
+          activeWallet,
+          store.onchainDecoded,
+          store.usingGuestSigner,
+        );
+        const myPubkey = resolvedPlayer?.publicKey ?? activeWallet.publicKey;
+        const signerWallet = resolvedPlayer?.signer ?? activeWallet;
 
         try {
           if (ev.type === "welcome") {
@@ -131,16 +148,21 @@ export function useCoordinatorBatchRelay(
               onlineCount: ev.online_count ?? store.onlineCount,
               lobbyWaiting: ev.waiting ?? store.lobbyWaiting,
             });
-            // Client-side solvency check: some public Devnet RPCs reject Workers egress IPs,
-            // so verify fee-payer balance directly from the browser and fall back cleanly if dry.
-            if (initialCosign && ev.fee_payer_pubkey) {
+            // Client-side solvency check: verify fee-payer balance directly from the browser
+            // so we display the live sponsored pool balance and fall back cleanly if dry.
+            if (ev.fee_payer_pubkey) {
               void connection
                 .getBalance(new PublicKey(ev.fee_payer_pubkey), "confirmed")
                 .then((lamports) => {
-                  if (lamports < 50_000) {
+                  const sol = lamports / 1e9;
+                  const funded = lamports >= 50_000;
+                  if (initialCosign && !funded) {
                     coordinatorSocket.cosignEnabled = false;
-                    useGameStore.setState({ coordinatorCosignEnabled: false });
                   }
+                  useGameStore.setState({
+                    feePayerBalanceSol: sol,
+                    coordinatorCosignEnabled: initialCosign && funded,
+                  });
                 })
                 .catch(() => {});
             }
@@ -197,7 +219,7 @@ export function useCoordinatorBatchRelay(
                 });
                 await store.joinOnChainChallenge(
                   connection,
-                  activeWallet,
+                  signerWallet,
                   ev.match_pubkey,
                   ev.room_id,
                 );
@@ -221,7 +243,7 @@ export function useCoordinatorBatchRelay(
               });
               await store.joinOnChainChallenge(
                 connection,
-                activeWallet,
+                signerWallet,
                 ev.match_pubkey,
                 ev.room_id,
               );
